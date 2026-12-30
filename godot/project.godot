@@ -1,7 +1,7 @@
 config_version=5
 
 [application]
-config/name="Órbita Infinita — Protótipo"
+config/name="Órbita Infinita 2.0"
 config/icon="res://assets/app-icon.png"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.6", "GL Compatibility")
@@ -20,6 +20,9 @@ window/handheld/orientation=6
 
 [input_devices]
 pointing/emulate_mouse_from_touch=true
+
+[editor_plugins]
+enabled=PackedStringArray("res://addons/orbita_platform/plugin.cfg")
 
 [rendering]
 renderer/rendering_method="gl_compatibility"

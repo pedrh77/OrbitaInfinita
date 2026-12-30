@@ -1,2 +1,5 @@
 .godot/
 artifacts/
+addons/orbita_platform/*.aar
+platform/android/.gradle/
+/android/

@@ -6,8 +6,11 @@ const PREVIEW_STEPS := 184
 const MAX_FRAME_TIME := 0.25
 const FIELD_SIZE := Vector2(440, 720)
 
-enum Kind { PLANET, BLACK_HOLE, PULSAR, ASTEROID, MINE, NEBULA, WIND, RIFT, BOOST }
+enum Kind { PLANET, BLACK_HOLE, PULSAR, ASTEROID, MINE, NEBULA, WIND, RIFT, BOOST, DUST, SHIELD, PHASE, CACHE }
 enum Mode { ORBIT, FLIGHT, LOST }
+
+signal collected(kind: Kind)
+signal phase_consumed
 
 
 class Body:
@@ -33,9 +36,20 @@ class Entity:
 	var used := false
 
 	func _init(at: Vector2, size: float, type := Kind.PLANET) -> void:
+		reset(at, size, type)
+
+	func reset(at: Vector2, size: float, type: Kind) -> void:
 		center = at
 		radius = size
 		kind = type
+		target = false
+		orbit_radius = 0.0
+		orbit_angle = 0.0
+		orbit_speed = 0.0
+		gravity = 0.0
+		direction = 1.0
+		tint = Color("#8071fa")
+		used = false
 
 	func position_at(seconds: float) -> Vector2:
 		if orbit_radius == 0.0:
@@ -56,6 +70,7 @@ var mode := Mode.ORBIT
 var score := 0
 var streak := 0
 var landing_reward := 0
+var phase_charges := 0
 var elapsed := 0.0
 var world_time := 0.0
 var previous_world_time := 0.0
@@ -72,6 +87,7 @@ func reset(start: Entity) -> void:
 	score = 0
 	streak = 0
 	landing_reward = 0
+	phase_charges = 0
 	elapsed = 0.0
 	world_time = 0.0
 	previous_world_time = 0.0
@@ -82,10 +98,10 @@ func reset(start: Entity) -> void:
 	_park_at_current()
 
 
-func launch(angle: float, charge: float) -> void:
+func launch(angle: float, charge: float, boosted := false) -> void:
 	if mode == Mode.ORBIT:
 		mode = Mode.FLIGHT
-		ship.velocity = launch_velocity(angle, charge)
+		ship.velocity = launch_velocity(angle, charge, boosted)
 
 
 func advance_frame(delta: float, aiming: bool, on_step: Callable = Callable()) -> bool:
@@ -128,16 +144,49 @@ func step(aiming: bool) -> void:
 	if impact != null:
 		if impact.target:
 			_land(impact)
+		elif phase_charges > 0:
+			phase_charges -= 1
+			entities.erase(impact)
+			phase_consumed.emit()
 		else:
 			mode = Mode.LOST
 		return
-	for entity in entities:
-		if entity.kind == Kind.BOOST and not entity.used and touches(ship.position, entity, world_time, 8.0):
-			entity.used = true
-			ship.velocity *= 1.18
+	_check_pickups()
 	var screen_y := ship.position.y - camera_y
 	if screen_y > FIELD_SIZE.y + 90 or screen_y < -160 or ship.position.x < -120 or ship.position.x > FIELD_SIZE.x + 120:
 		mode = Mode.LOST
+
+
+func _check_pickups() -> void:
+	for entity in entities:
+		if entity.kind == Kind.DUST and not entity.used and touches(ship.position, entity, world_time, 11.0):
+			entity.used = true
+			collected.emit(entity.kind)
+	var mine := _find_mine(ship, entities, world_time, [])
+	for entity in entities:
+		if entity == mine:
+			break
+		if entity.kind < Kind.BOOST or entity.kind == Kind.DUST or entity.used or not touches(ship.position, entity, world_time, 8.0):
+			continue
+		entity.used = true
+		if entity.kind == Kind.BOOST:
+			ship.velocity *= 1.18
+		elif entity.kind == Kind.PHASE:
+			phase_charges = mini(2, phase_charges + 1)
+		collected.emit(entity.kind)
+	if mine != null:
+		if phase_charges > 0:
+			phase_charges -= 1
+			entities.erase(mine)
+			phase_consumed.emit()
+		else:
+			mode = Mode.LOST
+
+
+func recover_to_orbit() -> void:
+	mode = Mode.ORBIT
+	_park_at_current()
+	reset_interpolation()
 
 
 func _land(planet: Entity) -> void:
@@ -159,32 +208,58 @@ func _park_at_current() -> void:
 	ship.velocity = Vector2.ZERO
 
 
-func predict(angle: float, charge: float, result: Prediction) -> void:
-	var probe := Body.new(ship.position, launch_velocity(angle, charge))
+func predict(angle: float, charge: float, result: Prediction, boosted := false) -> void:
+	_trace(Body.new(ship.position, launch_velocity(angle, charge, boosted)), result)
+
+
+func predict_flight(result: Prediction) -> void:
+	_trace(Body.new(ship.position, ship.velocity), result)
+
+
+func _trace(probe: Body, result: Prediction) -> void:
 	var boosts: Array[Entity] = []
+	var exclusions: Array[Entity] = []
+	var phases := phase_charges
 	result.impact = null
 	result.points.clear()
 	for index in PREVIEW_STEPS:
 		var time := world_time + (index + 1) * STEP
-		integrate(probe, entities, time, STEP)
+		integrate(probe, entities, time, STEP, exclusions)
 		result.points.append(probe.position)
-		result.impact = check_impact(probe, entities, time)
+		result.impact = check_impact(probe, entities, time, exclusions)
 		if result.impact != null:
-			break
+			if result.impact.target or phases == 0:
+				break
+			phases -= 1
+			exclusions.append(result.impact)
+			result.impact = null
+			continue
+		var mine := _find_mine(probe, entities, time, exclusions)
 		for entity in entities:
-			if entity.kind == Kind.BOOST and not entity.used and not boosts.has(entity) and touches(probe.position, entity, time, 8.0):
+			if entity == mine:
+				break
+			if entity.kind in [Kind.BOOST, Kind.PHASE] and not entity.used and not boosts.has(entity) and touches(probe.position, entity, time, 8.0):
 				boosts.append(entity)
-				probe.velocity *= 1.18
+				if entity.kind == Kind.BOOST:
+					probe.velocity *= 1.18
+				else:
+					phases = mini(2, phases + 1)
+		if mine != null:
+			if phases == 0:
+				result.impact = mine
+				break
+			phases -= 1
+			exclusions.append(mine)
 
 
-static func launch_velocity(angle: float, charge: float) -> Vector2:
-	return Vector2.from_angle(angle) * (255.0 + charge * 290.0)
+static func launch_velocity(angle: float, charge: float, boosted := false) -> Vector2:
+	return Vector2.from_angle(angle) * (255.0 + charge * 290.0) * (1.15 if boosted else 1.0)
 
 
-static func integrate(body: Body, world: Array[Entity], time: float, delta: float) -> void:
+static func integrate(body: Body, world: Array[Entity], time: float, delta: float, exclusions: Array[Entity] = []) -> void:
 	var acceleration := Vector2.ZERO
 	for entity in world:
-		if entity.kind != Kind.PLANET and entity.kind != Kind.PULSAR:
+		if (entity.kind != Kind.PLANET and entity.kind != Kind.PULSAR) or exclusions.has(entity):
 			continue
 		var hazard := entity.kind == Kind.PULSAR
 		var influence := 210.0 + entity.radius * 6.0 if hazard else 190.0 + entity.radius * 3.4
@@ -221,15 +296,19 @@ static func touches(position: Vector2, entity: Entity, time: float, padding: flo
 	return position.distance_squared_to(entity.position_at(time)) < range_squared
 
 
-static func check_impact(body: Body, world: Array[Entity], time: float) -> Entity:
+static func check_impact(body: Body, world: Array[Entity], time: float, exclusions: Array[Entity] = []) -> Entity:
 	for entity in world:
-		if entity.kind <= Kind.PULSAR and touches(body.position, entity, time, 8.0):
+		if entity.kind <= Kind.PULSAR and not exclusions.has(entity) and touches(body.position, entity, time, 8.0):
 			return entity
 	for index in range(world.size() - 1, -1, -1):
 		var entity := world[index]
-		if entity.kind == Kind.ASTEROID and touches(body.position, entity, time, 7.0):
+		if entity.kind == Kind.ASTEROID and not exclusions.has(entity) and touches(body.position, entity, time, 7.0):
 			return entity
+	return null
+
+
+static func _find_mine(body: Body, world: Array[Entity], time: float, exclusions: Array[Entity]) -> Entity:
 	for entity in world:
-		if entity.kind == Kind.MINE and touches(body.position, entity, time, 8.0):
+		if entity.kind == Kind.MINE and not exclusions.has(entity) and touches(body.position, entity, time, 8.0):
 			return entity
 	return null

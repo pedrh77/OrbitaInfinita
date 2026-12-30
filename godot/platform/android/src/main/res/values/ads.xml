@@ -1,0 +1,6 @@
+<resources>
+    <!-- Official Google test IDs for isolated test builds. Override in the Android app template for production. -->
+    <string name="orbita_admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
+    <string name="orbita_rewarded_unit_id" translatable="false">ca-app-pub-3940256099942544/5224354917</string>
+    <string name="orbita_interstitial_unit_id" translatable="false">ca-app-pub-3940256099942544/1033173712</string>
+</resources>
