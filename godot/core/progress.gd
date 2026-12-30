@@ -154,7 +154,7 @@ static func normalize(raw: Dictionary) -> Dictionary:
 		for row: Variant in visits.slice(0, HISTORY_LIMIT):
 			if row is Dictionary and _amount(row.get("seed")) > 0:
 				var visit := {}
-				for key in ["seed", "date", "landings", "perfect", "combo", "dust"]:
+				for key in ["seed", "date", "landings", "perfect", "combo", "dust", "layout"]:
 					visit[key] = _amount(row.get(key))
 				visit.ghost = _ghost(row.get("ghost"))
 				clean.history.append(visit)
@@ -201,8 +201,8 @@ static func _ghost(raw: Variant) -> Array:
 static func atlas_catalog() -> Dictionary:
 	var catalog := {}
 	var biome_notes := ["Planetas de órbita estável.", "Nuvens reduzem a velocidade.", "Rochas dificultam as rotas."]
-	var planet_notes := ["Mares e ilhas.", "Faixas de nuvens.", "Superfície marcada por crateras.",
-		"Crosta clara com fraturas.", "Disco de poeira em torno do planeta."]
+	var planet_notes := ["Uma atmosfera com brilho suave.", "A luz ressalta a atmosfera.",
+		"Brilho mais discreto.", "Um reflexo frio no horizonte.", "Um fino anel de poeira."]
 	for index in Universe.BIOMES.size():
 		catalog["biome-%d" % index] = [Universe.BIOMES[index], biome_notes[index]]
 	for index in Universe.TERRAINS.size():

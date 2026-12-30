@@ -9,7 +9,6 @@ const FIELD_SIZE := Vector2(440, 720)
 enum Kind { PLANET, BLACK_HOLE, PULSAR, ASTEROID, MINE, NEBULA, WIND, RIFT, BOOST, DUST, SHIELD, PHASE, CACHE }
 enum Mode { ORBIT, FLIGHT, LOST }
 enum Loss { NONE, IMPACT, MINE, OUT_OF_BOUNDS }
-const ROUTES := ["Segura", "Desafiadora", "Arriscada"]
 
 signal collected(kind: Kind)
 signal phase_consumed

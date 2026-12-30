@@ -4,11 +4,9 @@ const Model := preload("res://core/flight_model.gd")
 const Kind := Model.Kind
 const BIOMES := ["Zona Azul", "Nebulosa Violeta", "Cinturão Carmesim"]
 const TERRAINS := ["Oceânico", "Gasoso", "Rochoso", "Gelado", "Anelado"]
-const PALETTES := [
-	[Color("#56bef4"), Color("#7adec6"), Color("#b4ceff")],
-	[Color("#aa8eff"), Color("#ec9de5"), Color("#8da9ff")],
-	[Color("#ef997a"), Color("#fabb6e"), Color("#d5839e")],
-]
+const LAYOUT_VERSION := 2
+const MARGIN := 38.0
+const PALETTE := [Color("#7c5cff"), Color("#28c8d6"), Color("#ff6b9d"), Color("#ff9b54"), Color("#62d391"), Color("#c777ff")]
 const EVENTS := {"crystals": "Campo de cristais", "meteors": "Chuva de meteoros"}
 
 
@@ -20,22 +18,32 @@ static func generate(run_seed: int, level: int, origin: Model.Entity, world_time
 	var random := RandomNumberGenerator.new()
 	random.seed = (run_seed ^ (level * 1664525)) & 0xffffffff
 	var entities: Array[Model.Entity] = [origin]
-	var region := biome(level)
-	var gap := random.randf_range(190.0, 238.0)
-	var side := 1.0 if origin.center.x < Model.FIELD_SIZE.x * 0.5 else -1.0
-	var inward := absf(origin.center.x - Model.FIELD_SIZE.x * 0.5) > 76.0
-	var offsets := [Vector2(random.randf_range(-12, 12), -gap),
-		Vector2(side * (100.0 if inward else 129.0), -gap * (random.randf_range(0.98, 1.10) if inward else random.randf_range(0.64, 0.76))),
-		Vector2(side * (211.0 if inward else -129.0), -gap * (0.66 if inward else 1.22))]
+	var gap := random.randf_range(194.0, 223.0)
+	var launch := origin.center - Vector2(0, origin.radius + 19.0)
+	var left_room := launch.x - MARGIN
+	var right_room := Model.FIELD_SIZE.x - MARGIN - launch.x
+	var side := 1.0 if right_room >= left_room else -1.0
+	var split := minf(left_room, right_room) >= 105.0
+	if minf(left_room, right_room) >= 172.0 and random.randf() < 0.5:
+		side *= -1.0
+
+	var offsets := [_destination(random, side, 20.0, 25.0, 197.0, 224.0)]
+	if split:
+		offsets.append(_destination(random, -side, 31.0, 36.0, 147.0, 171.0))
+		offsets.append(_destination(random, side, 54.0, 61.0, 161.0, 195.0))
+	else:
+		offsets.append(_destination(random, side, 43.0, 48.0, 233.0, 263.0))
+		offsets.append(_destination(random, side, 68.0, 72.0, 204.0, 233.0))
+
+	var available_colors := PALETTE.duplicate()
+	var terrain := random.randi_range(0, TERRAINS.size() - 1)
+	var direction := 1 if random.randf() > 0.5 else -1
 	for route in offsets.size():
-		var center: Vector2 = origin.center + offsets[route]
-		center.x = clampf(center.x, 37.0, Model.FIELD_SIZE.x - 37.0)
-		var radius: float = [random.randf_range(35.0, 41.0), random.randf_range(25.0, 29.0), random.randf_range(16.0, 20.0)][route]
-		var planet := _entity(center, radius, Kind.PLANET, acquire)
+		var planet := _entity(launch + offsets[route], random.randf_range(28.0, 35.0), Kind.PLANET, acquire)
 		planet.target = true
 		planet.route = route
-		planet.terrain = random.randi_range(0, TERRAINS.size() - 1)
-		planet.tint = PALETTES[region][route]
+		planet.terrain = posmod(terrain + route * direction, TERRAINS.size())
+		planet.tint = available_colors.pop_at(random.randi_range(0, available_colors.size() - 1))
 		entities.append(planet)
 	_add_phenomena(random, entities, origin, entities[1], gap, level, acquire)
 	if level % 8 == 3:
@@ -52,6 +60,12 @@ static func generate(run_seed: int, level: int, origin: Model.Entity, world_time
 			meteor.orbit_angle = index * PI - meteor.orbit_speed * world_time
 			entities.append(meteor)
 	return entities
+
+
+static func _destination(random: RandomNumberGenerator, side: float, min_angle: float, max_angle: float,
+		min_distance: float, max_distance: float) -> Vector2:
+	var angle := deg_to_rad(random.randf_range(min_angle, max_angle)) * side
+	return Vector2.UP.rotated(angle) * random.randf_range(min_distance, max_distance)
 
 
 static func _add_phenomena(random: RandomNumberGenerator, entities: Array[Model.Entity], origin: Model.Entity, safe_target: Model.Entity, gap: float, level: int, acquire: Callable) -> void:
@@ -91,14 +105,12 @@ static func _add_phenomena(random: RandomNumberGenerator, entities: Array[Model.
 		threats[swap_with] = kind
 	for index in mini(5, 1 + floori(float(level - 3) / 5.0)):
 		var kind := threats[index % threats.size()]
-		var radius := _threat_radius(random, kind)
-		var position := _pick_position(random, entities, radius, zone_min, zone_max, 26.0)
 		if index == 0 and biome(level) == 1:
 			kind = Kind.NEBULA
-			radius = 40.0
 		elif index == 0 and biome(level) == 2:
 			kind = Kind.ASTEROID
-			radius = 12.0
+		var radius := _threat_radius(random, kind)
+		var position := _pick_position(random, entities, radius, zone_min, zone_max, 26.0)
 		if position.distance_to(origin.center) <= origin.radius + radius + 60.0 or not _clears_routes(position, radius, entities, origin, safe_target):
 			continue
 		var entity := _entity(position, radius, kind, acquire)

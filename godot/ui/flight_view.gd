@@ -18,6 +18,8 @@ const PANEL_COLOR := Color("#10172a")
 const HAIRLINE := Color("#3a4665")
 const AIM_INTERVAL := 1.0 / 30.0
 const AIM_DEADZONE := 12.0
+const VISIBLE_AIM_STEPS := 72
+const EXTRA_AIM_STEPS := 64
 const GHOST_STRIDE := 6
 const UPGRADES := ["Escudo orbital · 1 colisão", "Mira avançada · +0,53 s", "Estabilizador · pousos mais tolerantes"]
 const NO_POINTER := -3
@@ -203,7 +205,7 @@ func _build_interface() -> void:
 	hud_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_plate.add_theme_stylebox_override("panel", _surface(Color(0.06, 0.10, 0.18, 0.90), HAIRLINE, 14))
 	hud_plate.position = Vector2(14, 12)
-	hud_plate.size = Vector2(291, 57)
+	hud_plate.size = Vector2(285, 58)
 	layer.add_child(hud_plate)
 	hud = _label(17, FONT_COLOR)
 	hud.add_theme_font_override("font", display_bold)
@@ -215,11 +217,11 @@ func _build_interface() -> void:
 	hint_plate = Panel.new()
 	hint_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint_plate.add_theme_stylebox_override("panel", _surface(Color(0.06, 0.10, 0.18, 0.90), HAIRLINE, 14))
-	hint_plate.position = Vector2(41, SIZE.y - 52)
-	hint_plate.size = Vector2(SIZE.x - 82, 37)
+	hint_plate.position = Vector2(22, SIZE.y - 64)
+	hint_plate.size = Vector2(SIZE.x - 44, 43)
 	layer.add_child(hint_plate)
 	hint = _label(14, MUTED)
-	hint.position = Vector2(0, SIZE.y - 42)
+	hint.position = Vector2(0, SIZE.y - 52)
 	hint.size.x = SIZE.x
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	layer.add_child(hint)
@@ -231,7 +233,7 @@ func _build_interface() -> void:
 	_build_aim_hud(layer)
 	pause_button = _button("Pausar")
 	pause_button.position = Vector2(SIZE.x - 107, 12)
-	pause_button.size = Vector2(88, 42)
+	pause_button.size = Vector2(88, 47)
 	pause_button.pressed.connect(_pause_game)
 	layer.add_child(pause_button)
 	overlay = CenterContainer.new()
@@ -283,13 +285,13 @@ func _build_aim_hud(layer: CanvasLayer) -> void:
 	aim_plate = Panel.new()
 	aim_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	aim_plate.add_theme_stylebox_override("panel", _surface(Color(0.06, 0.10, 0.18, 0.93), HAIRLINE, 14))
-	aim_plate.position = Vector2(41, SIZE.y - 101)
-	aim_plate.size = Vector2(SIZE.x - 82, 74)
+	aim_plate.position = Vector2(22, SIZE.y - 85)
+	aim_plate.size = Vector2(SIZE.x - 44, 64)
 	layer.add_child(aim_plate)
 	aim_title = _label(15, FONT_COLOR)
-	_place(aim_plate, aim_title, Rect2(13, 5, 328, 24))
+	_place(aim_plate, aim_title, Rect2(14, 6, 368, 22))
 	aim_status = _label(14, MUTED)
-	_place(aim_plate, aim_status, Rect2(13, 43, 328, 23))
+	_place(aim_plate, aim_status, Rect2(14, 37, 368, 21))
 	power_bar = ProgressBar.new()
 	power_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	power_bar.max_value = 100.0
@@ -297,7 +299,7 @@ func _build_aim_hud(layer: CanvasLayer) -> void:
 	power_bar.accessibility_name = "Potência do lançamento"
 	power_bar.add_theme_stylebox_override("background", _style(Color("#29334e"), 4))
 	power_bar.add_theme_stylebox_override("fill", _style(MINT, 4))
-	_place(aim_plate, power_bar, Rect2(13, 32, SIZE.x - 108, 6))
+	_place(aim_plate, power_bar, Rect2(14, 30, SIZE.x - 72, 4))
 	aim_plate.hide()
 
 
@@ -713,13 +715,13 @@ func _update_hud() -> void:
 			hud.text = "TREINO  /  %d DE 2 POUSOS" % model.score
 			bank.text = "Simulação sem recompensas"
 		else:
-			hud.text = "%02d  /  %s" % [model.score + 1, Universe.BIOMES[Universe.biome(model.score + 1)]]
+			hud.text = "%s  ·  Setor %d" % [Universe.BIOMES[Universe.biome(model.score + 1)], model.score + 1]
 			bank.text = "Poeira %d   ·   Recorde %d" % [progress.data.coins, progress.data.best]
 	_update_hint()
 
 
 func _update_hint() -> void:
-	var next := "Arraste para mirar. Solte para lançar." if model.mode == Mode.ORBIT else "Em voo"
+	var next := "Arraste na direção do salto" if model.mode == Mode.ORBIT else ""
 	if training and model.mode == Mode.ORBIT:
 		next = Training.hint(model.score)
 	if message_left > 0.0:
@@ -727,7 +729,7 @@ func _update_hint() -> void:
 	if hint.text != next:
 		hint.text = next
 	var aiming := screen == Screen.PLAY and model.mode == Mode.ORBIT and active_pointer != NO_POINTER
-	hint.visible = screen == Screen.PLAY and not aiming
+	hint.visible = screen == Screen.PLAY and not aiming and not next.is_empty()
 	hint_plate.visible = hint.visible
 	aim_plate.visible = aiming
 	if aiming:
@@ -743,18 +745,15 @@ func _update_hint() -> void:
 
 
 func _aim_hint() -> String:
-	if prediction.impact != null:
-		if not prediction.impact.target:
-			return "Impacto previsto · " + _hazard_name(prediction.impact.kind)
-		if training:
-			return "Pouso previsto"
-		var target := prediction.impact
-		return "%s · %s · +%d poeira" % [
-			"Perfeito" if prediction.perfect else "Pouso",
-			Model.ROUTES[target.route], _route_reward(target.route, prediction.perfect)]
 	if not aim_armed:
-		return "Arraste para armar o salto"
-	return "Saída do setor prevista" if prediction.escaped else "Fora do alcance da previsão"
+		return "Arraste para ajustar a direção"
+	if training and prediction.impact != null:
+		if prediction.impact.target:
+			return "Pouso previsto"
+		return "Impacto previsto · " + _hazard_name(prediction.impact.kind)
+	if active_pointer == KEYBOARD:
+		return "Setas ajustam · Esc cancela"
+	return "Solte para lançar · volte ao início para cancelar"
 
 
 func _notice(copy: String) -> void:
@@ -805,7 +804,7 @@ func _open_sheet(section: String, feedback := "") -> void:
 				var day := Time.get_date_dict_from_unix_time(visit.date)
 				_card_caption(card, "%02d/%02d/%04d   ·   %d pousos" % [day.day, day.month, day.year, visit.landings], 17, FONT_COLOR)
 				_card_caption(card, "%d perfeitos · combo ×%d · %d poeira" % [visit.perfect, visit.combo, visit.dust], 13, MUTED)
-				if not visit.ghost.is_empty():
+				if visit.layout == Universe.LAYOUT_VERSION and not visit.ghost.is_empty():
 					var replay := _button("Repetir rota com fantasma" if progress.data.showGhost else "Repetir rota")
 					replay.pressed.connect(_replay_visit.bind(visit))
 					card.add_child(replay)
@@ -1151,37 +1150,45 @@ func _adjust_quality(delta: float) -> void:
 		_apply_quality("balanced")
 
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed:
-		_navigate_back()
+func _input(event: InputEvent) -> void:
+	if screen != Screen.PLAY or active_pointer == NO_POINTER:
 		return
-	if screen != Screen.PLAY:
-		return
-	if event is InputEventScreenTouch:
+	if event is InputEventScreenDrag and event.index == active_pointer:
+		_drag(event.index, event.position)
+	elif event is InputEventScreenTouch and event.index == active_pointer and not event.pressed:
 		if event.canceled:
 			_cancel(event.index)
-		elif event.pressed:
-			_press(event.index, event.position)
 		else:
 			_drag(event.index, event.position)
 			_release(event.index)
-	elif event is InputEventScreenDrag:
-		_drag(event.index, event.position)
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		if event.device == InputEvent.DEVICE_ID_EMULATION:
-			return
-		if event.pressed:
-			_press(MOUSE, event.position)
-		else:
-			_drag(MOUSE, event.position)
-			_release(MOUSE)
-	elif event is InputEventMouseMotion:
-		if event.device == InputEvent.DEVICE_ID_EMULATION:
-			return
-		if active_pointer == MOUSE and (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+	elif event is InputEventMouseMotion and active_pointer == MOUSE and event.device != InputEvent.DEVICE_ID_EMULATION:
+		if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
 			_cancel(MOUSE)
 		else:
 			_drag(MOUSE, event.position)
+	elif (event is InputEventMouseButton and active_pointer == MOUSE and event.device != InputEvent.DEVICE_ID_EMULATION
+			and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed):
+		_drag(MOUSE, event.position)
+		_release(MOUSE)
+	else:
+		return
+	get_viewport().set_input_as_handled()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed:
+		if active_pointer != NO_POINTER:
+			_cancel(active_pointer)
+		else:
+			_navigate_back()
+		return
+	if screen != Screen.PLAY:
+		return
+	if event is InputEventScreenTouch and event.pressed and not event.canceled:
+		_press(event.index, event.position)
+	elif (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT
+			and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION):
+		_press(MOUSE, event.position)
 	elif event is InputEventKey:
 		_handle_key(event)
 
@@ -1212,10 +1219,11 @@ func _press(pointer: int, point: Vector2) -> void:
 		aim_armed = pointer == KEYBOARD
 		aim_start = point
 		angle = -PI / 2.0
-		charge = 0.25
+		charge = 0.25 if aim_armed else 0.0
 		preview_remaining = 0.0
 		prediction.points.clear()
 		prediction.impact = null
+		_update_hint()
 
 
 func _drag(pointer: int, point: Vector2) -> void:
@@ -1236,6 +1244,7 @@ func _drag(pointer: int, point: Vector2) -> void:
 func _cancel(pointer: int) -> void:
 	if pointer == active_pointer:
 		_reset_aim()
+		_update_hint()
 
 
 func _release(pointer: int) -> void:
@@ -1476,8 +1485,6 @@ func _register_landing() -> void:
 	if not shield_used:
 		progress.record("noShield", model.score)
 	var landing := _landing_label()
-	if model.current.route > 0:
-		landing += " · ×%d poeira" % (model.current.route + 1)
 	if race_left > 0.0 and model.score >= race_target:
 		race_left = 0.0
 		_reward(race_reward)
@@ -1563,7 +1570,7 @@ func _finish(copy: String, defeated := false, forfeited := 0) -> void:
 	screen = Screen.OVER
 	var visit := {"seed": run_seed, "date": run_date, "landings": model.score,
 		"perfect": model.perfect_landings, "combo": model.best_streak, "dust": maxi(0, run_dust - forfeited),
-		"ghost": run_ghost.duplicate(true) if model.score > 0 and run_ghost.size() >= 2 else []}
+		"layout": Universe.LAYOUT_VERSION, "ghost": run_ghost.duplicate(true) if model.score > 0 and run_ghost.size() >= 2 else []}
 	if history_written:
 		progress.data.history[0] = visit
 	else:
@@ -1641,28 +1648,30 @@ func _draw_trajectory(camera: Vector2) -> void:
 		return
 	var origin := model.ship.position - camera
 	var path := PackedVector2Array([origin])
-	for index in range(3, prediction.points.size() - 1, 4):
+	var visible_steps := prediction.points.size()
+	if not training:
+		var limit := VISIBLE_AIM_STEPS + (EXTRA_AIM_STEPS if model.expanded_preview else 0)
+		visible_steps = mini(visible_steps, limit)
+	for index in range(3, visible_steps - 1, 4):
 		path.append(prediction.points[index] - camera)
-	path.append(prediction.points[-1] - camera)
+	path.append(prediction.points[visible_steps - 1] - camera)
 	var color := Color("#c5d3f8")
-	if prediction.impact != null:
+	if training and prediction.impact != null:
 		color = MINT if prediction.impact.target else Color("#ff9f85")
-	elif prediction.escaped:
-		color = Color("#ffcb86")
-	draw_polyline(path, Color("#070b20"), 6.0, true)
-	draw_polyline(path, Color(color, 0.91), 2.4, true)
-	for index in range(2, path.size() - 1, 4):
-		draw_circle(path[index], 2.9, color, true, -1, true)
+	draw_polyline(path, Color("#070b20"), 4.5, true)
+	draw_polyline(path, Color(color, 0.87), 2.0, true)
+	for index in range(3, path.size() - 1, 6):
+		draw_circle(path[index], 2.35, color, true, -1, true)
 	var radius := 20.0
 	draw_arc(origin, radius, 0, TAU, 28, Color("#536583"), 2.0, true)
 	draw_arc(origin, radius, -PI / 2.0, -PI / 2.0 + TAU * charge, 28, MINT, 2.5, true)
 	var endpoint := path[-1]
-	if prediction.impact != null and prediction.impact.target:
+	if training and prediction.impact != null and prediction.impact.target:
 		draw_arc(prediction.impact_center - camera, prediction.impact.radius + 7, 0, TAU, 40, color, 2.8, true)
 		_symbol(endpoint, "landing", color, 9.0)
-	elif prediction.impact != null or prediction.escaped:
+	elif training and (prediction.impact != null or prediction.escaped):
 		_symbol(endpoint, "warning", color, 9.0)
-	else:
+	elif training:
 		draw_circle(endpoint, 5, color, false, 2.0, true)
 
 
@@ -1725,9 +1734,9 @@ func _draw_home_system() -> void:
 			foreground.append(point)
 	draw_polyline(outer, Color("#56618e63"), 1.0, true)
 	draw_polyline(orbit, Color("#8c9dda83"), 1.3, true)
-	_draw_planet(Vector2(89, 290), 25, Color("#48bace"), true, 0)
-	_draw_planet(Vector2(385, 176), 15, Color("#ffaa71"), false, 2)
-	_draw_planet(center, 93, Color("#747ae3"), false, 1)
+	_draw_planet(Vector2(89, 290), 25, Color("#43b9e3"), true)
+	_draw_planet(Vector2(385, 176), 15, Color("#ffb36b"), false)
+	_draw_planet(center, 91, Color("#7864e8"), false)
 	draw_polyline(foreground, Color("#b1bbefb3"), 1.6, true)
 	var start := Vector2(86, 387)
 	var ship_at := Vector2(166, 342)
@@ -1746,37 +1755,23 @@ func _draw_glow(at: Vector2, radius: float, tint: Color) -> void:
 	draw_texture_rect(glow, Rect2(at - extent, extent * 2.0), false, tint)
 
 
-func _draw_planet(at: Vector2, radius: float, tint: Color, target: bool, terrain := 0) -> void:
-	_draw_glow(at, radius * 1.9, Color(tint, 0.37))
+func _draw_planet(at: Vector2, radius: float, tint: Color, target: bool, terrain := -1) -> void:
+	var glow_alpha := 0.30 if terrain == 2 else 0.37
+	_draw_glow(at, radius * 1.9, Color(tint, glow_alpha))
 	_draw_sprite(at, radius, PLANET_CELL, tint)
 	match terrain:
-		0:
-			draw_colored_polygon(_shape(at, radius, [Vector2(-.68,-.2), Vector2(-.43,-.52), Vector2(.03,-.47),
-				Vector2(.17,-.13), Vector2(-.15,-.04), Vector2(-.28,.32), Vector2(-.52,.23)]), Color("#98e8c579"))
-			draw_circle(at + Vector2(.38,.28) * radius, radius * .19, Color("#98e8c579"), true, -1, true)
 		1:
-			for latitude in [-0.61, -0.32, 0.02, 0.36, 0.60]:
-				var width := sqrt(1.0 - latitude * latitude) * 0.76
-				var band := _shape(at, radius, [Vector2(-width, latitude - .08), Vector2(-width * .2, latitude + .03),
-					Vector2(width * .42, latitude + .06), Vector2(width, latitude - .03)])
-				draw_polyline(band, Color(tint.lightened(.44), .55), maxf(2, radius * .09), true)
-		2:
-			for offset in [Vector2(-.32,-.32), Vector2(.4,-.14), Vector2(.12,.44)]:
-				draw_circle(at + offset * radius, radius * .19, Color(tint.darkened(.63), .61), true, -1, true)
-				draw_arc(at + offset * radius, radius * .19, .1, 2.7, 12, Color(tint.lightened(.55), .57), 1.1, true)
+			draw_arc(at, radius * 0.85, 3.63, 5.44, 17, Color(tint.lightened(.42), .32), 1.2, true)
 		3:
-			var cracks := _shape(at, radius, [Vector2(-.71,-.38), Vector2(-.15,-.2), Vector2(-.27,.06),
-				Vector2(.11,.19), Vector2(.4,.61)])
-			draw_polyline(cracks, Color("#e0f8ffd0"), 1.8, true)
-			draw_polyline(_shape(at, radius, [Vector2(-.27,.06), Vector2(.17,-.13), Vector2(.63,-.36)]), Color("#e0f8ffad"), 1.2, true)
+			draw_arc(at, radius * 0.77, 3.12, 4.50, 17, Color("#cdeaff66"), 1.2, true)
 		4:
 			var ring := PackedVector2Array()
-			for index in range(33):
-				var phase := TAU * index / 32.0
-				ring.append(at + Vector2(cos(phase) * 1.45, sin(phase) * .27).rotated(-.36) * radius)
-			draw_polyline(ring, Color(tint.lightened(.6), .72), 2.2, true)
+			for index in range(22):
+				var phase := PI * index / 21.0
+				ring.append(at + Vector2(cos(phase) * 1.18, sin(phase) * .28).rotated(-.32) * radius)
+			draw_polyline(ring, Color(tint.lightened(.54), .48), 1.1, true)
 	if target:
-		draw_arc(at, radius + 6, 0.24, TAU - 0.24, 38, Color(tint, 0.52), 1.2, true)
+		draw_arc(at, radius + 6.0, 0.24, TAU - 0.24, 38, Color(tint, 0.55), 1.2, true)
 
 
 static func _shape(at: Vector2, radius: float, points: Array) -> PackedVector2Array:
@@ -1832,8 +1827,6 @@ func _draw_entity(entity: Model.Entity, at: Vector2) -> void:
 	match entity.kind:
 		Kind.PLANET:
 			_draw_planet(at, entity.radius, entity.tint, entity.target, entity.terrain)
-			if entity.target and not training:
-				_center_copy(at + Vector2(0, entity.radius + 22), "%s ×%d" % [Model.ROUTES[entity.route], entity.route + 1], FONT_COLOR, 12)
 		Kind.BOOST:
 			_draw_glow(at, 31.0, Color("#a466285c"))
 			draw_arc(at, entity.radius, 0.0, TAU, 24, Color("#ffd880"), 2.0, true)
@@ -1873,11 +1866,6 @@ func _draw_ship(at: Vector2, direction: float) -> void:
 	if model.phase_charges > 0:
 		draw_arc(at, 15.0, 0.0, TAU, 28, Color("#d9adff"), 1.6, true)
 	draw_circle(at + Vector2.from_angle(direction) * 2.0, 2.7, Color("#251f53"), true, -1, true)
-
-
-func _route_reward(route: int, perfect: bool) -> int:
-	var combo_bonus := mini(12, (model.streak + 1) * 2) if perfect else 0
-	return (3 + combo_bonus) * (route + 1)
 
 
 func _discover_sector() -> String:

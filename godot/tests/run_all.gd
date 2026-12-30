@@ -126,14 +126,20 @@ func _check_sectors() -> void:
 
 func _check_exploration_routes() -> void:
 	var reachable := true
+	var straight_misses := true
 	var events := {}
-	for seed_value in [100001, 123456, 950817]:
-		for level in range(1, 25):
-			for x in [37.0, 136.0, 220.0, 304.0, 403.0]:
-				var origin := Model.Entity.new(Vector2(x, 475.0), 39.0)
+	for seed_value in [100001, 123456, 277721, 624019, 950817]:
+		for level in range(1, 33):
+			for x in [38.0, 102.0, 142.0, 220.0, 298.0, 338.0, 402.0]:
+				var origin := Model.Entity.new(Vector2(x, 475.0), 28.0 + level % 12)
 				var model := Model.new()
 				model.reset(origin)
 				model.entities = Generator.generate(seed_value, level, origin, 0.0)
+				var vertical := Model.Prediction.new()
+				for power in [0.2, 0.4, 0.7, 1.0]:
+					model.predict(-PI / 2, power, vertical)
+					if vertical.impact != null and vertical.impact.target:
+						straight_misses = false
 				for entity in model.entities:
 					if not entity.discovery.is_empty():
 						events[entity.discovery] = true
@@ -148,7 +154,8 @@ func _check_exploration_routes() -> void:
 					if result.impact != entity:
 						print("ROUTE ", seed_value, " ", level, " ", x, " ", entity.route)
 						reachable = false
-	_check(reachable, "As três rotas têm um lançamento válido nas 360 configurações testadas")
+	_check(reachable, "As três rotas têm um lançamento válido em 1120 configurações")
+	_check(straight_misses, "Lançar em linha vertical não alcança um destino nas quatro potências testadas")
 	_check(events.has("crystals") and events.has("meteors"), "A geração inclui campo de cristais e chuva de meteoros")
 
 
@@ -257,6 +264,9 @@ func _check_scene() -> void:
 	_check(view.screen == view.Screen.PLAY, "O botão Iniciar viagem da tela inicial inicia a viagem pelo ponteiro")
 	view._begin(12345)
 	var target: Model.Entity = view.model.entities[1]
+	for entity: Model.Entity in view.model.entities:
+		if entity.kind >= Model.Kind.BOOST:
+			entity.used = true
 	var direction: Vector2 = target.center - view.model.ship.position
 	var point := Vector2(220, 460)
 	view._press(0, point)
@@ -264,6 +274,14 @@ func _check_scene() -> void:
 	_check(view.model.mode == Mode.ORBIT, "Toque curto não lança a nave")
 	view._press(0, point)
 	view._drag(0, point + direction.normalized() * 75.0)
+	view._drag(0, point)
+	view._release(0)
+	_check(view.model.mode == Mode.ORBIT, "Voltar ao ponto inicial cancela a mira")
+	view._press(0, point)
+	view._drag(0, point + direction.normalized() * 75.0)
+	view._process(1.0 / 60.0)
+	_check(view.prediction.impact == target and not view.aim_status.text.contains("Pouso previsto")
+		and not view.aim_status.text.contains("poeira"), "A mira da partida não revela o resultado ou a recompensa")
 	view._release(1)
 	_check(view.model.mode == Mode.ORBIT and view.active_pointer == 0, "Segundo dedo não lança a nave")
 	view._cancel(0)
@@ -298,6 +316,7 @@ func _check_scene() -> void:
 	reopened.prefix = view.progress.prefix
 	reopened.load_progress()
 	_check(reopened.data.atlas.has("biome-0") and reopened.data.history.size() == 1
+		and reopened.data.history[0].layout == Generator.LAYOUT_VERSION
 		and reopened.data.history[0].dust == 4 and not reopened.data.history[0].ghost.is_empty(),
 		"Atlas, histórico e trajetória do primeiro pouso persistem")
 	_check(view.details.text.contains("1 perfeitos") and view.details.text.contains("Melhor combo ×1")
