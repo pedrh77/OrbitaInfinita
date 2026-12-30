@@ -25,6 +25,7 @@ func _run() -> void:
 	_check_sectors()
 	_check_stream()
 	_check_save()
+	_check_loss_reasons()
 	await _check_scene()
 	print("Resultado da V2: %d falhas" % failures)
 	quit(1 if failures else 0)
@@ -176,10 +177,37 @@ func _check_save() -> void:
 	replay.record(mission.type, mission.target)
 	_check(replay.claim(mission.id) == mission.reward and replay.claim(mission.id) == 0,
 		"Missão concluída pode ser recolhida uma única vez")
+	replay.data.volume = 35
+	replay.data.reducedMotion = true
+	replay.data.lightEffects = false
+	replay.data.haptics = true
+	replay.commit()
+	replay.load_progress()
+	_check(replay.data.volume == 35 and replay.data.reducedMotion and not replay.data.lightEffects and replay.data.haptics,
+		"Preferências de volume, movimento, luz e vibração sobrevivem à reabertura")
 	for slot in 2:
 		var path := "%s-%d.json" % [progress.prefix, slot]
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
+
+
+func _check_loss_reasons() -> void:
+	var model := Model.new()
+	for kind in [Model.Kind.ASTEROID, Model.Kind.MINE]:
+		model.reset(Model.Entity.new(Vector2(220, 518), 39.0))
+		model.entities.append(Model.Entity.new(model.ship.position, 8.0, kind))
+		model.launch(-PI / 2.0, 0.25)
+		model.step(false)
+		var expected := Model.Loss.MINE if kind == Model.Kind.MINE else Model.Loss.IMPACT
+		_check(model.mode == Model.Mode.LOST and model.loss == expected and model.impact_kind == kind,
+			"Perda identifica o obstáculo responsável (%s)" % Model.Kind.keys()[kind])
+		model.recover_to_orbit()
+		_check(model.mode == Model.Mode.ORBIT and model.loss == Model.Loss.NONE,
+			"Recuperação limpa a causa anterior de derrota")
+	model.launch(-PI / 2.0, 0.25)
+	model.ship.position = Vector2(-150, 150)
+	model.step(false)
+	_check(model.loss == Model.Loss.OUT_OF_BOUNDS, "Saída do setor tem causa própria")
 
 
 func _check_scene() -> void:
@@ -234,8 +262,88 @@ func _check_scene() -> void:
 	view._confirm_quit()
 	view._quit_run()
 	_check(view.progress.data.coins == 4 and view.progress.data.runs == 1, "Desistência aplica penalidade e registra a viagem")
+	_check(view.details.text.contains("1 perfeitos") and view.details.text.contains("Melhor combo ×1")
+		and view.details.text.contains("5 poeira obtida") and view.details.text.contains("Novo recorde"),
+		"Resumo mostra precisão, combo, poeira bruta e recorde")
+	_check_training(view)
+	_check_recovery(view)
 	for slot in 2:
 		var path := "%s-%d.json" % [view.progress.prefix, slot]
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
 	view.free()
+
+
+func _check_training(view: Node) -> void:
+	view.progress.data.shields = 2
+	view.progress.data.boosters = 3
+	var before: Dictionary = view.progress.data.duplicate(true)
+	var revision: int = view.progress.revision
+	view._begin_training()
+	for index in 2:
+		var from := Vector2(220, 460)
+		var target: Model.Entity = view.model.entities[1]
+		var angle: Vector2 = (target.center - view.model.ship.position).normalized()
+		view._press(0, from)
+		view._drag(0, from + angle * 60.0)
+		view._process(1.0 / 60.0)
+		_check(view.aim_plate.visible and view.aim_status.text == "Pouso previsto",
+			"Treino mostra potência e resultado textual durante a mira no salto %d" % (index + 1))
+		view._release(0)
+		for frame in 120:
+			view._process(1.0 / 60.0)
+			if view.model.score > index or view.screen != view.Screen.PLAY:
+				break
+	_check(view.screen == view.Screen.OVER and view.model.score == 2 and view.heading.text == "Treino concluído",
+		"Treino tem dois saltos alcançáveis com o integrador real")
+	_check(view.progress.data == before and view.progress.revision == revision and view.ad_context.is_empty(),
+		"Treino concluído preserva poeira, itens, missões, recorde, viagens e anúncios")
+	view._primary_action()
+	_check(view.training and view.model.score == 0 and view.screen == view.Screen.PLAY,
+		"Um toque repete o treino sem voltar ao menu")
+	view._press(0, Vector2(220, 460))
+	view._drag(0, Vector2(220, 540))
+	view._release(0)
+	for frame in 60:
+		view._process(1.0 / 60.0)
+		if view.screen == view.Screen.OVER:
+			break
+	_check(view.screen == view.Screen.OVER and view.details.text.contains("colidiu") and view.progress.data.shields == 2,
+		"Falha do treino explica a colisão sem consumir escudo")
+	view._primary_action()
+	view._press(0, Vector2(220, 460))
+	view._pause_game()
+	view._show_menu()
+	_check(not view.training and view.active_pointer == view.NO_POINTER
+		and view.progress.data == before and view.progress.revision == revision,
+		"Sair do treino com a mira cancelada conserva o progresso")
+
+
+func _check_recovery(view: Node) -> void:
+	view.progress.data.shields = 1
+	view.progress.data.boosters = 0
+	var previous_runs: int = view.progress.data.runs
+	view._begin(12345)
+	view.model.launch(PI / 2.0, 0.25)
+	for frame in 16:
+		view._process(1.0 / 60.0)
+		if view.model.mode != Model.Mode.FLIGHT:
+			break
+	_check(view.screen == view.Screen.PLAY and view.model.mode == Model.Mode.ORBIT
+		and view.model.loss == Model.Loss.NONE and view.progress.data.shields == 0
+		and view.progress.data.runs == previous_runs, "Escudo resolve a colisão antes do resumo da derrota")
+	view.model.launch(PI / 2.0, 0.25)
+	for frame in 16:
+		view._process(1.0 / 60.0)
+		if view.screen == view.Screen.OVER:
+			break
+	_check(view.details.text.contains("colidiu") and view.progress.data.runs == previous_runs + 1,
+		"Viagem sem escudo registra a derrota uma vez e exibe a causa")
+	view.ad_context = "continue"
+	view.ad_id = 88
+	view.ad_run = view.run_serial
+	view._ad_result("88", true, true)
+	view._ad_result("88", true, true)
+	_check(view.screen == view.Screen.PLAY and view.continued and view.model.loss == Model.Loss.NONE
+		and view.progress.data.runs == previous_runs + 1,
+		"Continuação simulada limpa a derrota sem recontar a viagem")

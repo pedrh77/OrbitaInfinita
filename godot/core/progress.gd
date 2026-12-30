@@ -37,6 +37,7 @@ static func defaults() -> Dictionary:
 		"selected": "cometa", "owned": ["cometa"], "selectedTrail": "classic", "ownedTrails": ["classic"],
 		"sound": true, "missionDay": "", "missionIds": [], "missionProgress": {}, "missionClaimed": [],
 		"choice": "auto", "cap30": false,
+		"volume": 100, "reducedMotion": false, "lightEffects": true, "haptics": false,
 	}
 
 
@@ -132,6 +133,11 @@ static func normalize(raw: Dictionary) -> Dictionary:
 		if clean[pair[1]].has(raw.get(pair[0])):
 			clean[pair[0]] = raw[pair[0]]
 	clean.sound = raw.get("sound") != false
+	if typeof(raw.get("volume")) in [TYPE_INT, TYPE_FLOAT]:
+		clean.volume = mini(100, _amount(raw["volume"]))
+	clean.reducedMotion = raw.get("reducedMotion") == true
+	clean.lightEffects = raw.get("lightEffects") != false
+	clean.haptics = raw.get("haptics") == true
 	var quality: Variant = raw.get("choice")
 	if quality in ["auto", "eco", "balanced", "high"]:
 		clean.choice = quality

@@ -7,6 +7,7 @@ const MIX_RATE := 22050
 const CACHE_LIMIT := 64
 
 var enabled := true
+var volume := 1.0
 var score := 0
 var beat := 0
 var music := false
@@ -70,7 +71,7 @@ func _beat() -> void:
 
 
 func _tone(frequency: float, duration: float, wave: String, gain: float, sfx := false, delay := 0.0) -> void:
-	if not enabled or voices.is_empty():
+	if not enabled or volume <= 0.0 or voices.is_empty():
 		return
 	var length := maxi(1, roundi(duration * MIX_RATE))
 	var silence := roundi(delay * MIX_RATE)
@@ -105,5 +106,5 @@ func _tone(frequency: float, duration: float, wave: String, gain: float, sfx := 
 	if not sfx:
 		voice_index = (voice_index + 1) % (voices.size() - 1)
 	voice.stream = cache[key]
-	voice.volume_db = linear_to_db(gain)
+	voice.volume_db = linear_to_db(gain * volume)
 	voice.play()

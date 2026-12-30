@@ -4,6 +4,7 @@ const Model := preload("res://core/flight_model.gd")
 const Progress := preload("res://core/progress.gd")
 const Audio := preload("res://core/flight_audio.gd")
 const SectorStream := preload("res://core/sector_stream.gd")
+const Training := preload("res://core/flight_training.gd")
 const DISPLAY_FACE := preload("res://assets/fonts/SpaceGrotesk.ttf")
 const Kind := Model.Kind
 const Mode := Model.Mode
@@ -46,6 +47,7 @@ var ad_id := 0
 var ad_run := 0
 var run_serial := 0
 var continued := false
+var training := false
 var prediction := Model.Prediction.new()
 var screen := Screen.MENU
 var active_pointer := NO_POINTER
@@ -73,8 +75,16 @@ var particle_pool: Array[Vector2] = []
 var particle_origin := Vector2.ZERO
 var particle_age := 1.0
 var particle_count := 0
+var landing_origin := Vector2.ZERO
+var landing_age := 1.0
+var landing_perfect := false
 var hud: Label
 var hint: Label
+var race_label: Label
+var aim_plate: Panel
+var aim_title: Label
+var aim_status: Label
+var power_bar: ProgressBar
 var hud_plate: Panel
 var hint_plate: Panel
 var overlay: CenterContainer
@@ -103,6 +113,7 @@ var average_delta := 1.0 / 60.0
 var slow_time := 0.0
 var good_time := 0.0
 var landscape := false
+var preference_timer: Timer
 
 
 func _ready() -> void:
@@ -111,6 +122,12 @@ func _ready() -> void:
 	display_bold.base_font = DISPLAY_FACE
 	display_bold.variation_opentype = {"wght": 700}
 	sound.enabled = progress.data.sound
+	sound.volume = progress.data.volume / 100.0
+	preference_timer = Timer.new()
+	preference_timer.one_shot = true
+	preference_timer.wait_time = 0.35
+	preference_timer.timeout.connect(progress.commit)
+	add_child(preference_timer)
 	_apply_quality(progress.data.choice if progress.data.choice != "auto" else "balanced")
 	model.collected.connect(_collect)
 	model.phase_consumed.connect(func() -> void: _notice("Fase quântica ativada"))
@@ -124,6 +141,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if is_instance_valid(preference_timer) and not preference_timer.is_stopped():
+		progress.commit()
 	if is_instance_valid(sound) and sound.get_parent() == null:
 		sound.free()
 
@@ -191,6 +210,12 @@ func _build_interface() -> void:
 	hint.size.x = SIZE.x
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	layer.add_child(hint)
+	race_label = _label(14, MINT)
+	race_label.position = Vector2(12, 77)
+	race_label.size.x = SIZE.x - 24
+	race_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	layer.add_child(race_label)
+	_build_aim_hud(layer)
 	pause_button = _button("Pausar")
 	pause_button.position = Vector2(SIZE.x - 107, 12)
 	pause_button.size = Vector2(88, 42)
@@ -227,12 +252,35 @@ func _build_interface() -> void:
 	column.add_child(exit_button)
 	for item: Array in [["Hangar", _open_sheet.bind("Hangar")],
 		["Missões", _open_sheet.bind("Missões")], ["Configurações", _open_sheet.bind("Configurações")],
-		["Desistir", _confirm_quit], ["Cancelar", _pause_menu], ["Continuar com anúncio", _show_ad.bind("continue")]]:
+		["Desistir", _confirm_quit], ["Cancelar", _pause_menu], ["Continuar com anúncio", _show_ad.bind("continue")],
+		["Sair do treino", _show_menu]]:
 		var button := _button(item[0])
 		button.pressed.connect(item[1])
 		controls[item[0]] = button
 		column.add_child(button)
 	_build_sheet(surface)
+
+
+func _build_aim_hud(layer: CanvasLayer) -> void:
+	aim_plate = Panel.new()
+	aim_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	aim_plate.add_theme_stylebox_override("panel", _surface(Color(0.06, 0.10, 0.18, 0.93), HAIRLINE, 14))
+	aim_plate.position = Vector2(41, SIZE.y - 101)
+	aim_plate.size = Vector2(SIZE.x - 82, 74)
+	layer.add_child(aim_plate)
+	aim_title = _label(15, FONT_COLOR)
+	_place(aim_plate, aim_title, Rect2(13, 5, 328, 24))
+	aim_status = _label(14, MUTED)
+	_place(aim_plate, aim_status, Rect2(13, 43, 328, 23))
+	power_bar = ProgressBar.new()
+	power_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	power_bar.max_value = 100.0
+	power_bar.show_percentage = false
+	power_bar.accessibility_name = "Potência do lançamento"
+	power_bar.add_theme_stylebox_override("background", _style(Color("#29334e"), 4))
+	power_bar.add_theme_stylebox_override("fill", _style(MINT, 4))
+	_place(aim_plate, power_bar, Rect2(13, 32, SIZE.x - 108, 6))
+	aim_plate.hide()
 
 
 func _build_home() -> void:
@@ -268,10 +316,13 @@ func _build_home() -> void:
 	play_button.add_theme_font_size_override("font_size", 22)
 	play_button.pressed.connect(_primary_action)
 	_place(home, play_button, Rect2(26, 555, 388, 62))
-	for item: Array in [["Hangar", 26], ["Missões", 226]]:
+	var shortcuts := [["Treinar", _begin_training], ["Hangar", _open_sheet.bind("Hangar")],
+		["Missões", _open_sheet.bind("Missões")]]
+	for index in shortcuts.size():
+		var item: Array = shortcuts[index]
 		var button := _button(item[0])
-		button.pressed.connect(_open_sheet.bind(item[0]))
-		_place(home, button, Rect2(item[1], 630, 188, 49))
+		button.pressed.connect(item[1])
+		_place(home, button, Rect2(26 + 132 * index, 630, 124, 49))
 
 
 func _stat(card: Control, title: String, x: float) -> Label:
@@ -369,6 +420,7 @@ func _primary(button: Button) -> void:
 
 func _show_menu() -> void:
 	screen = Screen.MENU
+	training = false
 	menu_frames = 0
 	sound.stop_music()
 	_reset_aim()
@@ -396,10 +448,11 @@ func _show_overlay(title: String, copy: String, button: String, can_leave := fal
 	action.text = button
 	exit_button.visible = can_leave
 	for section in ["Hangar", "Missões", "Configurações"]:
-		controls[section].visible = screen in [Screen.MENU, Screen.PAUSED]
-	controls["Desistir"].visible = screen == Screen.PAUSED
+		controls[section].visible = screen in [Screen.MENU, Screen.PAUSED] and (not training or section == "Configurações")
+	controls["Desistir"].visible = screen == Screen.PAUSED and not training
 	controls["Cancelar"].visible = screen == Screen.QUIT
-	controls["Continuar com anúncio"].visible = screen == Screen.OVER and platform != null and not continued
+	controls["Continuar com anúncio"].visible = screen == Screen.OVER and not training and platform != null and not continued
+	controls["Sair do treino"].visible = screen == Screen.PAUSED and training
 	action.disabled = false
 	overlay.show()
 	action.grab_focus()
@@ -415,12 +468,16 @@ func _primary_action() -> void:
 		_resume_game()
 	elif screen == Screen.QUIT:
 		_quit_run()
+	elif training:
+		_begin_training()
 	else:
 		_begin(prepared_seed if prepared_seed != 0 else randi_range(100000, 999999))
 
 
 func _begin(seed_value: int) -> void:
 	_ensure_audio()
+	var after_training := training
+	training = false
 	run_seed = seed_value
 	run_serial += 1
 	shown_score = 0
@@ -431,6 +488,7 @@ func _begin(seed_value: int) -> void:
 	race_left = 0.0
 	message_left = 0.0
 	particle_age = 1.0
+	landing_age = 1.0
 	trail.clear()
 	recent_planets.clear()
 	_reset_aim()
@@ -439,6 +497,8 @@ func _begin(seed_value: int) -> void:
 		model.reset(prepared_world[0])
 		model.entities = prepared_world
 		sectors.recycle_previous(old_entities)
+		if after_training or (sectors.ready.is_empty() and sectors.queue.is_empty()):
+			sectors.plan(model.entities, 2)
 	else:
 		sectors.release(old_entities)
 		if not prepared_world.is_empty():
@@ -452,6 +512,30 @@ func _begin(seed_value: int) -> void:
 	last_planet = model.current
 	screen = Screen.PLAY
 	overlay.hide()
+	sound.start_music()
+	_update_hud()
+
+
+func _begin_training() -> void:
+	_ensure_audio()
+	training = true
+	run_serial += 1
+	shown_score = 0
+	run_dust = 0
+	race_left = 0.0
+	message_left = 0.0
+	landing_age = 1.0
+	particle_age = 1.0
+	trail.clear()
+	recent_planets.clear()
+	var old_entities := model.entities.duplicate()
+	model.reset(_launch_planet())
+	sectors.release(old_entities)
+	Training.add_target(model)
+	_reset_aim()
+	screen = Screen.PLAY
+	overlay.hide()
+	sound.score = 0
 	sound.start_music()
 	_update_hud()
 
@@ -535,6 +619,8 @@ func _reset_aim() -> void:
 	prediction.points.clear()
 	prediction.impact = null
 	next_prediction_prefetch = 0.0
+	if aim_plate != null:
+		aim_plate.hide()
 
 
 func _update_hud() -> void:
@@ -546,19 +632,43 @@ func _update_hud() -> void:
 	hint.visible = playing
 	pause_button.visible = playing
 	if playing:
-		hud.text = "SETOR %02d  /  %d %s" % [model.score + 1, model.score, "POUSO" if model.score == 1 else "POUSOS"]
-		bank.text = "Poeira %d   ·   Recorde %d" % [progress.data.coins, progress.data.best]
-		_update_hint()
+		if training:
+			hud.text = "TREINO  /  %d DE 2 POUSOS" % model.score
+			bank.text = "Simulação sem recompensas"
+		else:
+			hud.text = "SETOR %02d  /  %d %s" % [model.score + 1, model.score, "POUSO" if model.score == 1 else "POUSOS"]
+			bank.text = "Poeira %d   ·   Recorde %d" % [progress.data.coins, progress.data.best]
+	_update_hint()
 
 
 func _update_hint() -> void:
 	var next := "Arraste para mirar. Solte para lançar." if model.mode == Mode.ORBIT else "Em voo"
-	if race_left > 0.0:
-		next = "Corrida estelar · %d pousos · %.1f s" % [race_target - model.score, race_left]
+	if training and model.mode == Mode.ORBIT:
+		next = Training.hint(model.score)
 	if message_left > 0.0:
 		next = message
 	if hint.text != next:
 		hint.text = next
+	var aiming := screen == Screen.PLAY and model.mode == Mode.ORBIT and active_pointer != NO_POINTER
+	hint.visible = screen == Screen.PLAY and not aiming
+	hint_plate.visible = hint.visible
+	aim_plate.visible = aiming
+	if aiming:
+		var power := roundi(charge * 100.0)
+		power_bar.set_value_no_signal(power)
+		aim_title.text = "Potência %d%%" % power
+		aim_status.text = _aim_hint()
+	race_label.visible = screen == Screen.PLAY and race_left > 0.0
+	if race_label.visible:
+		var race := "Corrida estelar · %d pouso(s) · %.1f s" % [race_target - model.score, race_left]
+		if race_label.text != race:
+			race_label.text = race
+
+
+func _aim_hint() -> String:
+	if prediction.impact != null:
+		return "Pouso previsto" if prediction.impact.target else "Colisão prevista"
+	return "Estimando trajetória" if prediction.points.is_empty() else "Trajetória em aberto"
 
 
 func _notice(copy: String) -> void:
@@ -590,6 +700,13 @@ func _open_sheet(section: String, feedback := "") -> void:
 				_mission_card(mission)
 		"Configurações":
 			_sheet_button("Som ligado" if progress.data.sound else "Som desligado", _toggle_sound)
+			_volume_control()
+			_sheet_button("Movimento reduzido · %s" % _toggle_text(progress.data.reducedMotion),
+				_toggle_effect.bind("reducedMotion"))
+			_sheet_button("Efeitos luminosos · %s" % _toggle_text(progress.data.lightEffects),
+				_toggle_effect.bind("lightEffects"))
+			if OS.has_feature("android"):
+				_sheet_button("Vibração · %s" % _toggle_text(progress.data.haptics), _toggle_effect.bind("haptics"))
 			if platform != null and privacy_required:
 				_sheet_button("Opções de privacidade", platform.privacyOptions)
 			_sheet_button("Política de privacidade", _open_privacy_policy)
@@ -804,6 +921,7 @@ func _legacy_result(raw: String, ok: bool) -> void:
 		var graphics: Variant = null if response[1] == null else JSON.parse_string(String(response[1]))
 		if progress.import_legacy(legacy, graphics):
 			sound.enabled = progress.data.sound
+			sound.volume = progress.data.volume / 100.0
 			_apply_quality("balanced" if progress.data.choice == "auto" else progress.data.choice)
 			_show_menu()
 			return
@@ -853,6 +971,35 @@ func _ad_failure(shown: bool) -> String:
 func _toggle_sound() -> void:
 	progress.data.sound = not progress.data.sound
 	sound.enabled = progress.data.sound
+	progress.commit()
+	_open_sheet("Configurações")
+
+
+func _toggle_text(value: bool) -> String:
+	return "Sim" if value else "Não"
+
+
+func _volume_control() -> void:
+	var caption := _label(15, MUTED)
+	caption.text = "Volume · %d%%" % progress.data.volume
+	sheet_rows.add_child(caption)
+	var slider := HSlider.new()
+	slider.max_value = 100.0
+	slider.step = 5.0
+	slider.set_value_no_signal(progress.data.volume)
+	slider.accessibility_name = "Volume do jogo"
+	slider.custom_minimum_size.y = 36
+	sheet_rows.add_child(slider)
+	slider.value_changed.connect(func(value: float) -> void:
+		progress.data.volume = roundi(value)
+		sound.volume = value / 100.0
+		caption.text = "Volume · %d%%" % progress.data.volume
+		preference_timer.start()
+	)
+
+
+func _toggle_effect(key: String) -> void:
+	progress.data[key] = not progress.data[key]
 	progress.commit()
 	_open_sheet("Configurações")
 
@@ -952,6 +1099,8 @@ func _press(pointer: int, point: Vector2) -> void:
 		angle = -PI / 2.0
 		charge = 0.25
 		preview_remaining = 0.0
+		prediction.points.clear()
+		prediction.impact = null
 
 
 func _drag(pointer: int, point: Vector2) -> void:
@@ -971,7 +1120,7 @@ func _release(pointer: int) -> void:
 	if pointer != active_pointer:
 		return
 	active_pointer = NO_POINTER
-	var boosted: bool = progress.data.boosters > 0
+	var boosted: bool = not training and progress.data.boosters > 0
 	if boosted:
 		progress.data.boosters -= 1
 		progress.commit()
@@ -979,7 +1128,7 @@ func _release(pointer: int) -> void:
 	model.launch(angle, charge, boosted)
 	flight_prefetch_attempts = 2
 	next_prediction_prefetch = model.elapsed
-	sound.ping(520, 0.07, "triangle")
+	sound.ping(490.0 + charge * 85.0, 0.07, "triangle")
 	wake_skip = 0
 	trail.clear()
 	_burst(model.ship.position)
@@ -999,38 +1148,38 @@ func _process(delta: float) -> void:
 	if not model.advance_frame(delta, aiming, _after_step):
 		_pause_game()
 		return
+	if screen != Screen.PLAY:
+		return
 	particle_age = minf(1.0, particle_age + delta / 0.36)
+	landing_age = minf(1.0, landing_age + delta / 0.52)
 	message_left = maxf(0.0, message_left - delta)
-	_update_hint()
 	_adjust_quality(delta)
 	sound.score = model.score
 	if model.mode == Mode.ORBIT:
 		preview_remaining -= delta
 		if preview_remaining <= 1e-9:
-			model.predict(angle, charge, prediction, progress.data.boosters > 0)
+			model.predict(angle, charge, prediction, not training and progress.data.boosters > 0)
 			preview_remaining = AIM_INTERVAL
 			var target := prediction.impact
-			if target != null and target.target and target.orbit_radius > 0 and model.elapsed >= next_prediction_prefetch:
+			if not training and target != null and target.target and target.orbit_radius > 0 and model.elapsed >= next_prediction_prefetch:
 				var landing_time := model.world_time + prediction.points.size() * Model.STEP
 				sectors.prioritize(target, target.position_at(landing_time))
 				next_prediction_prefetch = model.elapsed + 0.25
 	elif model.mode == Mode.LOST:
-		var copy := "A próxima órbita é sua."
-		if model.score > run_best:
-			copy = "Novo recorde!"
-		elif model.score > 0 and model.score == run_best:
-			copy = "Recorde igualado. Mais um planeta para superar."
-		elif run_best > 0:
-			copy = "Próxima meta: superar %d pousos." % run_best
 		sound.ping(110, 0.22, "sawtooth")
-		_finish(copy, true)
-	elif model.mode == Mode.FLIGHT and flight_prefetch_attempts > 0 and model.elapsed >= next_prediction_prefetch and delta < 0.019:
+		if training:
+			_end_training(false)
+		else:
+			_finish(_loss_description(), true)
+	elif not training and model.mode == Mode.FLIGHT and flight_prefetch_attempts > 0 and model.elapsed >= next_prediction_prefetch and delta < 0.019:
 		flight_prefetch_attempts -= 1
 		next_prediction_prefetch = model.elapsed + 0.24
 		model.predict_flight(prediction)
 		_prefetch_prediction()
-	if delta < 0.019:
+	if not training and delta < 0.019:
 		sectors.advance()
+	if screen == Screen.PLAY:
+		_update_hint()
 	queue_redraw()
 
 
@@ -1099,6 +1248,9 @@ func _after_step() -> void:
 			_notice("Corrida encerrada. Continue a viagem.")
 	if shown_score != model.score:
 		shown_score = model.score
+		if training:
+			_training_landing()
+			return
 		if last_planet != null:
 			if recent_planets.size() == 2:
 				recent_planets.pop_front()
@@ -1107,10 +1259,10 @@ func _after_step() -> void:
 		model.entities = sectors.activate(model.current, model.score + 1, model.world_time, model.entities)
 		trail.clear()
 		_reset_aim()
-		_burst(model.ship.position)
+		_landing_feedback()
 		_register_landing()
 		_update_hud()
-	elif model.mode == Mode.LOST and progress.data.shields > 0:
+	elif not training and model.mode == Mode.LOST and progress.data.shields > 0:
 		progress.data.shields -= 1
 		progress.commit()
 		shield_used = true
@@ -1129,6 +1281,8 @@ func _after_step() -> void:
 
 
 func _collect(kind: Model.Kind) -> void:
+	if training:
+		return
 	var reward := 0
 	var copy := ""
 	match kind:
@@ -1172,21 +1326,84 @@ func _register_landing() -> void:
 		progress.record("perfect", 1)
 	if not shield_used:
 		progress.record("noShield", model.score)
+	var landing := _landing_label()
 	if race_left > 0.0 and model.score >= race_target:
 		race_left = 0.0
 		_reward(race_reward)
-		_notice("Corrida vencida · +%d poeira" % race_reward)
+		landing = "Corrida vencida"
 	elif (model.score + 1) % 10 == 0:
 		race_left = 18.0
 		race_target = model.score + 3
 		race_reward = 100 + 25 * floori(float(model.score + 1) / 10.0)
-		message_left = 0.0
-	elif model.score == run_best + 1:
-		_notice("Novo recorde · %d pousos" % model.score)
-	elif model.streak >= 2:
-		_notice("Pouso perfeito ×%d" % model.streak)
-	sound.ping(700 + mini(model.score, 12) * 28, 0.1, "sine")
+	if model.score == run_best + 1:
+		landing += " · Novo recorde"
+	_notice(landing)
 	progress.commit()
+
+
+func _training_landing() -> void:
+	trail.clear()
+	_reset_aim()
+	_landing_feedback()
+	if model.score >= 2:
+		_end_training(true)
+		return
+	Training.add_target(model)
+	_notice("%s · Agora mire à direita" % _landing_label())
+	_update_hud()
+
+
+func _end_training(completed: bool) -> void:
+	screen = Screen.OVER
+	active_pointer = NO_POINTER
+	sound.stop_music()
+	_update_hud()
+	var title := "Treino concluído" if completed else "Tente outro salto"
+	var copy := "%d pousos · %d perfeitos\nVocê pode voltar ao menu e iniciar uma viagem." % [model.score, model.perfect_landings] if completed else _loss_description()
+	_show_overlay(title, copy, "Treinar novamente", true)
+
+
+func _landing_label() -> String:
+	if model.streak >= 2:
+		return "Pouso perfeito ×%d" % model.streak
+	return "Pouso perfeito" if model.streak == 1 else "Pouso confirmado"
+
+
+func _landing_feedback() -> void:
+	landing_origin = model.current.center
+	landing_age = 0.0
+	landing_perfect = model.streak > 0
+	if landing_perfect:
+		sound.ping(1040, 0.15, "triangle")
+		if OS.has_feature("android") and progress.data.haptics:
+			Input.vibrate_handheld(28)
+	else:
+		sound.ping(620, 0.09, "sine")
+
+
+func _loss_description() -> String:
+	match model.loss:
+		Model.Loss.MINE:
+			return "Você atingiu uma mina. Use a previsão para contorná-la."
+		Model.Loss.OUT_OF_BOUNDS:
+			return "A nave saiu da área de voo. Experimente um lançamento mais curto."
+		Model.Loss.IMPACT:
+			match model.impact_kind:
+				Kind.ASTEROID:
+					return "A nave atingiu um asteroide. Ajuste a direção para contorná-lo."
+				Kind.BLACK_HOLE, Kind.PULSAR:
+					return "A nave atingiu uma anomalia. Procure uma rota que passe ao largo."
+				_:
+					return "A nave colidiu com um planeta sem alvo de pouso."
+	return "A viagem terminou."
+
+
+func _record_label() -> String:
+	if model.score > run_best:
+		return "Novo recorde: %d" % model.score
+	if model.score > 0 and model.score == run_best:
+		return "Recorde igualado: %d" % run_best
+	return "Seu recorde: %d" % run_best
 
 
 func _finish(copy: String, defeated := false) -> void:
@@ -1197,7 +1414,10 @@ func _finish(copy: String, defeated := false) -> void:
 	progress.commit()
 	sound.stop_music()
 	_update_hud()
-	_show_overlay("Viagem encerrada", "Planetas alcançados: %d\n%s" % [model.score, copy], "Jogar novamente", true)
+	var summary := "%s\n\n%d pousos · %d perfeitos\nMelhor combo ×%d · %d poeira obtida\n%s" % [
+		copy, model.score, model.perfect_landings, model.best_streak, run_dust, _record_label(),
+	]
+	_show_overlay("Viagem encerrada", summary, "Jogar novamente", true)
 	controls["Continuar com anúncio"].visible = defeated and platform != null and not continued
 	if defeated and progress.data.runs >= 3 and progress.data.runs % 2 == 1:
 		_show_ad("interstitial")
@@ -1206,7 +1426,7 @@ func _finish(copy: String, defeated := false) -> void:
 func _burst(at: Vector2) -> void:
 	particle_origin = at
 	particle_age = 0.0
-	particle_count = 8 if quality == "eco" else (24 if quality == "high" else 16)
+	particle_count = 0 if progress.data.reducedMotion else (8 if quality == "eco" else (24 if quality == "high" else 16))
 
 
 func _prepare_particles() -> void:
@@ -1238,6 +1458,8 @@ func _draw() -> void:
 		var skip := 5 if active_pointer != NO_POINTER else 9
 		for index in range(0, prediction.points.size(), skip):
 			_draw_sprite(prediction.points[index] - camera, 1.7, PARTICLE_CELL, color)
+		if active_pointer != NO_POINTER and not prediction.points.is_empty():
+			_draw_aim_marker(prediction.points[-1] - camera, color)
 	elif model.mode == Mode.FLIGHT:
 		var trail_tint := progress.selected_color(true)
 		for index in trail.size():
@@ -1248,10 +1470,36 @@ func _draw() -> void:
 			var ray := particle_pool[floori(float(index * particle_pool.size()) / particle_count)]
 			var offset := ray.normalized() * 8.0 + ray * particle_age
 			_draw_sprite(particle_origin - camera + offset, 2.0, PARTICLE_CELL, Color(0.70, 0.83, 1.0, 1.0 - particle_age))
+	if landing_age < 1.0:
+		_draw_landing_ring(landing_origin - camera)
 	if model.mode != Mode.LOST:
 		var ship_position := model.previous_ship.lerp(model.ship.position, alpha) - camera
 		var direction := model.ship.velocity.angle() if model.mode == Mode.FLIGHT else angle
 		_draw_ship(ship_position, direction)
+
+
+func _draw_aim_marker(at: Vector2, color: Color) -> void:
+	if prediction.impact == null:
+		draw_circle(at, 4.0, color, false, 1.5, true)
+	elif prediction.impact.target:
+		draw_circle(at, 8.0, color, false, 1.5, true)
+		draw_polyline(PackedVector2Array([at + Vector2(-4, 0), at + Vector2(-1, 3), at + Vector2(4, -3)]), color, 1.8, true)
+	else:
+		draw_line(at + Vector2(-5, -5), at + Vector2(5, 5), color, 2.1, true)
+		draw_line(at + Vector2(5, -5), at + Vector2(-5, 5), color, 2.1, true)
+
+
+func _draw_landing_ring(at: Vector2) -> void:
+	var radius: float = model.current.radius + 7.0
+	var tint := MINT if landing_perfect else Color("#c6d5f8")
+	if progress.data.reducedMotion:
+		tint.a = 0.68 if progress.data.lightEffects else 0.40
+	else:
+		radius += landing_age * (30.0 if landing_perfect else 17.0)
+		tint.a = (1.0 - landing_age) * (0.86 if progress.data.lightEffects else 0.48)
+	draw_arc(at, radius, 0.0, TAU, 30, tint, 2.2 if landing_perfect else 1.4, true)
+	if landing_perfect and quality != "eco" and progress.data.lightEffects and not progress.data.reducedMotion:
+		draw_arc(at, radius + 6.0, 0.0, TAU, 30, Color(tint, tint.a * 0.55), 1.2, true)
 
 
 func _draw_sky(camera: float) -> void:
@@ -1340,7 +1588,11 @@ func _draw_ship(at: Vector2, direction: float) -> void:
 	for index in ship_points.size():
 		ship_points[index] = at + ship_points[index].rotated(direction)
 	var tint := progress.selected_color(false)
-	_draw_glow(at, 23.0, Color(tint.lerp(ACCENT, 0.34), 0.62))
+	var intensity := 0.62 if progress.data.lightEffects else 0.34
+	var radius := 23.0
+	if active_pointer != NO_POINTER and not progress.data.reducedMotion:
+		radius += charge * 7.0
+	_draw_glow(at, radius, Color(tint.lerp(ACCENT, 0.34), intensity))
 	draw_colored_polygon(ship_points, tint)
 	if model.phase_charges > 0:
 		draw_arc(at, 15.0, 0.0, TAU, 28, Color("#d9adff"), 1.6, true)

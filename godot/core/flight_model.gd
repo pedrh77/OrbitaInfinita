@@ -8,6 +8,7 @@ const FIELD_SIZE := Vector2(440, 720)
 
 enum Kind { PLANET, BLACK_HOLE, PULSAR, ASTEROID, MINE, NEBULA, WIND, RIFT, BOOST, DUST, SHIELD, PHASE, CACHE }
 enum Mode { ORBIT, FLIGHT, LOST }
+enum Loss { NONE, IMPACT, MINE, OUT_OF_BOUNDS }
 
 signal collected(kind: Kind)
 signal phase_consumed
@@ -69,7 +70,11 @@ var current: Entity
 var mode := Mode.ORBIT
 var score := 0
 var streak := 0
+var best_streak := 0
+var perfect_landings := 0
 var landing_reward := 0
+var loss := Loss.NONE
+var impact_kind: int = -1
 var phase_charges := 0
 var elapsed := 0.0
 var world_time := 0.0
@@ -86,7 +91,10 @@ func reset(start: Entity) -> void:
 	mode = Mode.ORBIT
 	score = 0
 	streak = 0
+	best_streak = 0
+	perfect_landings = 0
 	landing_reward = 0
+	_clear_loss()
 	phase_charges = 0
 	elapsed = 0.0
 	world_time = 0.0
@@ -149,12 +157,12 @@ func step(aiming: bool) -> void:
 			entities.erase(impact)
 			phase_consumed.emit()
 		else:
-			mode = Mode.LOST
+			_lose(Loss.IMPACT, impact.kind)
 		return
 	_check_pickups()
 	var screen_y := ship.position.y - camera_y
-	if screen_y > FIELD_SIZE.y + 90 or screen_y < -160 or ship.position.x < -120 or ship.position.x > FIELD_SIZE.x + 120:
-		mode = Mode.LOST
+	if mode != Mode.LOST and (screen_y > FIELD_SIZE.y + 90 or screen_y < -160 or ship.position.x < -120 or ship.position.x > FIELD_SIZE.x + 120):
+		_lose(Loss.OUT_OF_BOUNDS)
 
 
 func _check_pickups() -> void:
@@ -180,10 +188,22 @@ func _check_pickups() -> void:
 			entities.erase(mine)
 			phase_consumed.emit()
 		else:
-			mode = Mode.LOST
+			_lose(Loss.MINE, Kind.MINE)
+
+
+func _lose(cause: Loss, kind: int = -1) -> void:
+	loss = cause
+	impact_kind = kind
+	mode = Mode.LOST
+
+
+func _clear_loss() -> void:
+	loss = Loss.NONE
+	impact_kind = -1
 
 
 func recover_to_orbit() -> void:
+	_clear_loss()
 	mode = Mode.ORBIT
 	_park_at_current()
 	reset_interpolation()
@@ -191,6 +211,9 @@ func recover_to_orbit() -> void:
 
 func _land(planet: Entity) -> void:
 	streak = streak + 1 if ship.velocity.length() < 480.0 else 0
+	if streak > 0:
+		perfect_landings += 1
+		best_streak = maxi(best_streak, streak)
 	landing_reward = 3 + mini(12, streak * 2)
 	score += 1
 	planet.center = planet.position_at(world_time)
