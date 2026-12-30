@@ -42,7 +42,7 @@ static func defaults() -> Dictionary:
 		"sound": true, "missionDay": "", "missionIds": [], "missionProgress": {}, "missionClaimed": [],
 		"choice": "auto", "cap30": false,
 		"volume": 100, "reducedMotion": false, "lightEffects": true, "haptics": false,
-		"atlas": [], "history": [], "showGhost": true,
+		"atlas": [], "history": [], "showGhost": true, "classicVisual": false,
 	}
 
 
@@ -144,6 +144,7 @@ static func normalize(raw: Dictionary) -> Dictionary:
 	clean.lightEffects = raw.get("lightEffects") != false
 	clean.haptics = raw.get("haptics") == true
 	clean.showGhost = raw.get("showGhost") != false
+	clean.classicVisual = raw.get("classicVisual") == true
 	var known: Variant = raw.get("atlas")
 	if known is Array:
 		for id: String in atlas_catalog():
@@ -276,14 +277,32 @@ func equip(item: Array, is_trail: bool) -> bool:
 	var catalog := TRAILS if is_trail else SHIPS
 	if not catalog.has(item):
 		return false
-	var owned: Array = data.ownedTrails if is_trail else data.owned
-	if not owned.has(item[0]):
-		if data.coins < item[3]:
-			return false
-		data.coins -= item[3]
-		owned.append(item[0])
+	if not _owns_cosmetic(item, is_trail) and not _acquire_cosmetic(item, is_trail):
+		return false
 	data["selectedTrail" if is_trail else "selected"] = item[0]
 	commit()
+	return true
+
+
+func purchase_cosmetic(item: Array, is_trail: bool) -> bool:
+	var catalog := TRAILS if is_trail else SHIPS
+	if not catalog.has(item) or _owns_cosmetic(item, is_trail) or not _acquire_cosmetic(item, is_trail):
+		return false
+	commit()
+	return true
+
+
+func _owns_cosmetic(item: Array, is_trail: bool) -> bool:
+	var owned: Array = data.ownedTrails if is_trail else data.owned
+	return owned.has(item[0])
+
+
+func _acquire_cosmetic(item: Array, is_trail: bool) -> bool:
+	if data.coins < item[3]:
+		return false
+	var owned: Array = data.ownedTrails if is_trail else data.owned
+	data.coins -= item[3]
+	owned.append(item[0])
 	return true
 
 
@@ -306,3 +325,10 @@ func selected_color(is_trail: bool) -> Color:
 		if item[0] == selected:
 			return Color(item[2])
 	return Color.WHITE
+
+
+func ship_index() -> int:
+	for index in SHIPS.size():
+		if SHIPS[index][0] == data.selected:
+			return index
+	return 0

@@ -5,6 +5,11 @@ const Progress := preload("res://core/progress.gd")
 const Audio := preload("res://core/flight_audio.gd")
 const SectorStream := preload("res://core/sector_stream.gd")
 const Universe := SectorStream.Generator
+const HangarPanel := preload("res://ui/hangar_panel.tscn")
+const AtlasPanel := preload("res://ui/atlas_panel.tscn")
+const UpgradePanel := preload("res://ui/upgrade_panel.tscn")
+const TripResult := preload("res://ui/trip_result.tscn")
+const OrbitalTheme := preload("res://ui/orbital_theme.gd")
 const Training := preload("res://core/flight_training.gd")
 const DISPLAY_FACE := preload("res://assets/fonts/SpaceGrotesk.ttf")
 const Kind := Model.Kind
@@ -21,7 +26,10 @@ const AIM_DEADZONE := 12.0
 const VISIBLE_AIM_STEPS := 72
 const EXTRA_AIM_STEPS := 64
 const GHOST_STRIDE := 6
-const UPGRADES := ["Escudo orbital · 1 colisão", "Mira avançada · +0,53 s", "Estabilizador · pousos mais tolerantes"]
+const UPGRADES := ["Escudo orbital", "Mira avançada", "Estabilizador"]
+const UPGRADE_DETAILS := ["Protege de uma colisão elegível.",
+	"Mostra mais 0,53 s da trajetória.", "Amplia a tolerância do pouso perfeito."]
+const ATLAS_GROUPS := ["Regiões", "Planetas", "Eventos"]
 const NO_POINTER := -3
 const KEYBOARD := -2
 const MOUSE := -1
@@ -38,6 +46,12 @@ var sound := Audio.new()
 var sectors := SectorStream.new()
 var atlas: Texture2D
 var atlas_requested := false
+var visual := OrbitalTheme.new()
+var classic_visual := false
+var visual_camera_offset := 0.0
+var aim_learned := false
+var classic_title: Label
+var orbital_title: Control
 var menu_frames := 0
 var prepared_seed := 0
 var prepared_world: Array[Model.Entity] = []
@@ -123,6 +137,13 @@ var sheet_rows: VBoxContainer
 var scroll: ScrollContainer
 var sheet_name := ""
 var hangar_tab := 0
+var hangar_selection := [0, 0, 0]
+var atlas_tab := 1
+var atlas_selection := -1
+var upgrade_panel: VBoxContainer
+var upgrade_selection := -1
+var trip_result: HBoxContainer
+var visited_planets: Array[Dictionary] = []
 var quality := "balanced"
 var average_delta := 1.0 / 60.0
 var slow_time := 0.0
@@ -133,6 +154,7 @@ var preference_timer: Timer
 
 func _ready() -> void:
 	progress.load_progress()
+	classic_visual = progress.data.classicVisual or OS.get_cmdline_user_args().has("--visual-classico")
 	display_bold = FontVariation.new()
 	display_bold.base_font = DISPLAY_FACE
 	display_bold.variation_opentype = {"wght": 700}
@@ -233,7 +255,7 @@ func _build_interface() -> void:
 	_build_aim_hud(layer)
 	pause_button = _button("Pausar")
 	pause_button.position = Vector2(SIZE.x - 107, 12)
-	pause_button.size = Vector2(88, 47)
+	pause_button.size = Vector2(88, 48)
 	pause_button.pressed.connect(_pause_game)
 	layer.add_child(pause_button)
 	overlay = CenterContainer.new()
@@ -258,6 +280,14 @@ func _build_interface() -> void:
 	for label in [heading, details]:
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		column.add_child(label)
+	trip_result = TripResult.instantiate()
+	trip_result.hide()
+	column.add_child(trip_result)
+	upgrade_panel = UpgradePanel.instantiate()
+	upgrade_panel.hide()
+	column.add_child(upgrade_panel)
+	upgrade_panel.selected.connect(_select_upgrade)
+	upgrade_panel.skipped.connect(_choose_upgrade.bind(-1))
 	action = _button("Jogar")
 	_primary(action)
 	action.pressed.connect(_primary_action)
@@ -273,11 +303,6 @@ func _build_interface() -> void:
 		button.pressed.connect(item[1])
 		controls[item[0]] = button
 		column.add_child(button)
-	for index in UPGRADES.size():
-		var upgrade := _button(UPGRADES[index])
-		upgrade.pressed.connect(_choose_upgrade.bind(index))
-		controls[UPGRADES[index]] = upgrade
-		column.add_child(upgrade)
 	_build_sheet(surface)
 
 
@@ -310,16 +335,27 @@ func _build_home() -> void:
 	overlay.add_child(home)
 
 	var title := _label(67, FONT_COLOR)
+	classic_title = title
 	title.text = "Órbita\nInfinita"
 	title.add_theme_font_override("font", display_bold)
 	title.add_theme_constant_override("line_spacing", -23)
 	_place(home, title, Rect2(26, 34, 285, 158))
+	orbital_title = Control.new()
+	orbital_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(home, orbital_title, Rect2(27, 30, 315, 140))
+	for index in 2:
+		var line := _label(62, FONT_COLOR if index == 0 else Color("#7dffdc"))
+		line.text = ["Órbita", "Infinita"][index]
+		line.add_theme_font_override("font", display_bold)
+		_place(orbital_title, line, Rect2(0, 62 * index, 315, 75))
+	classic_title.visible = classic_visual
+	orbital_title.visible = not classic_visual
 
 	var settings := _button("Ajustes")
-	settings.custom_minimum_size.y = 44
+	settings.custom_minimum_size.y = 48
 	settings.add_theme_font_size_override("font_size", 14)
 	settings.pressed.connect(_open_sheet.bind("Configurações"))
-	_place(home, settings, Rect2(326, 27, 88, 44))
+	_place(home, settings, Rect2(326, 27, 88, 48))
 
 	var description := _label(15, Color("#c8d3ef"))
 	description.text = "Salte de planeta em planeta."
@@ -358,7 +394,7 @@ func _build_home() -> void:
 			style.content_margin_left = 46
 		button.pressed.connect(item[2])
 		var row := floori(index / 2.0)
-		_place(home, button, Rect2(26 + 198 * (index % 2), 585 + 56 * row, 190, 47))
+		_place(home, button, Rect2(26 + 198 * (index % 2), 585 + 56 * row, 190, 48))
 		var icon := Control.new()
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		icon.draw.connect(_draw_home_icon.bind(icon, item[1]))
@@ -473,7 +509,8 @@ func _button(copy: String) -> Button:
 
 
 func _primary(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", _style(MINT, 16))
+	var fill := MINT if classic_visual else Color("#7dffdc")
+	button.add_theme_stylebox_override("normal", _style(fill, 16))
 	button.add_theme_stylebox_override("hover", _style(Color("#b0ffe6"), 16))
 	button.add_theme_stylebox_override("pressed", _style(Color("#60d6b2"), 16))
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
@@ -515,11 +552,12 @@ func _show_overlay(title: String, copy: String, button: String, can_leave := fal
 	controls["Cancelar"].visible = screen == Screen.QUIT
 	controls["Continuar com anúncio"].visible = screen == Screen.OVER and not training and platform != null and not continued
 	controls["Sair do treino"].visible = screen == Screen.PAUSED and training
-	for index in UPGRADES.size():
-		controls[UPGRADES[index]].visible = screen == Screen.UPGRADE and not chosen_upgrades.has(index)
-	action.disabled = false
+	trip_result.hide()
+	upgrade_panel.visible = screen == Screen.UPGRADE
+	action.disabled = screen == Screen.UPGRADE
 	overlay.show()
-	action.grab_focus()
+	if not action.disabled:
+		action.grab_focus()
 	queue_redraw()
 
 
@@ -533,7 +571,8 @@ func _primary_action() -> void:
 	elif screen == Screen.QUIT:
 		_quit_run()
 	elif screen == Screen.UPGRADE:
-		_choose_upgrade(-1)
+		if upgrade_selection >= 0:
+			_choose_upgrade(upgrade_selection)
 	elif training:
 		_begin_training()
 	else:
@@ -545,11 +584,13 @@ func _begin(seed_value: int) -> void:
 	var after_training := training
 	training = false
 	run_seed = seed_value
+	visual_camera_offset = 0.0
 	history_written = false
 	run_date = int(Time.get_unix_time_from_system())
 	run_ghost.clear()
 	ghost_replay = []
 	chosen_upgrades.clear()
+	visited_planets.clear()
 	orbit_shield = false
 	flight_tick = 0
 	biome_seen = 0
@@ -593,6 +634,7 @@ func _begin(seed_value: int) -> void:
 
 
 func _begin_training() -> void:
+	visual_camera_offset = 0.0
 	_ensure_audio()
 	training = true
 	run_serial += 1
@@ -721,7 +763,7 @@ func _update_hud() -> void:
 
 
 func _update_hint() -> void:
-	var next := "Arraste na direção do salto" if model.mode == Mode.ORBIT else ""
+	var next := "Arraste na direção do salto" if model.mode == Mode.ORBIT and (classic_visual or not aim_learned) else ""
 	if training and model.mode == Mode.ORBIT:
 		next = Training.hint(model.score)
 	if message_left > 0.0:
@@ -750,7 +792,11 @@ func _aim_hint() -> String:
 	if training and prediction.impact != null:
 		if prediction.impact.target:
 			return "Pouso previsto"
-		return "Impacto previsto · " + _hazard_name(prediction.impact.kind)
+		return "Impacto previsto · " + _hazard_name(prediction.impact.kind) if classic_visual else "Ajuste a direção"
+	if training and not classic_visual:
+		return "Ajuste a direção"
+	if aim_learned and not classic_visual:
+		return ""
 	if active_pointer == KEYBOARD:
 		return "Setas ajustam · Esc cancela"
 	return "Solte para lançar · volte ao início para cancelar"
@@ -784,16 +830,7 @@ func _open_sheet(section: String, feedback := "") -> void:
 			for mission: Dictionary in missions:
 				_mission_card(mission)
 		"Atlas":
-			_sheet_button("Histórico de viagens", _open_sheet.bind("Viagens"))
-			var catalog := Progress.atlas_catalog()
-			sheet_note.text = "%d / %d descobertas" % [progress.data.atlas.size(), catalog.size()]
-			for id: String in catalog:
-				var card := _sheet_card()
-				if progress.data.atlas.has(id):
-					_card_caption(card, catalog[id][0], 17, FONT_COLOR)
-					_card_caption(card, catalog[id][1], 13, MUTED)
-				else:
-					_card_caption(card, "Registro desconhecido", 15, MUTED)
+			_atlas()
 		"Viagens":
 			_sheet_button("Voltar ao Atlas", _open_sheet.bind("Atlas"))
 			sheet_note.text = "Últimas %d viagens" % Progress.HISTORY_LIMIT
@@ -808,28 +845,34 @@ func _open_sheet(section: String, feedback := "") -> void:
 					var replay := _button("Repetir rota com fantasma" if progress.data.showGhost else "Repetir rota")
 					replay.pressed.connect(_replay_visit.bind(visit))
 					card.add_child(replay)
+				elif not visit.ghost.is_empty() and visit.layout != Universe.LAYOUT_VERSION:
+					_card_caption(card, "Rota de uma versão anterior", 13, MUTED)
 		"Configurações":
-			_sheet_button("Fantasma · %s" % _toggle_text(progress.data.showGhost), _toggle_effect.bind("showGhost"))
-			_sheet_button("Som ligado" if progress.data.sound else "Som desligado", _toggle_sound)
-			_volume_control()
-			_sheet_button("Movimento reduzido · %s" % _toggle_text(progress.data.reducedMotion),
-				_toggle_effect.bind("reducedMotion"))
-			_sheet_button("Efeitos luminosos · %s" % _toggle_text(progress.data.lightEffects),
-				_toggle_effect.bind("lightEffects"))
+			sheet_note.text = ""
+			_sheet_heading("Jogo")
+			_sheet_button("Visual · %s" % ("Clássico" if classic_visual else "Orbital"), _toggle_visual)
+			_sheet_toggle("Fantasma", "showGhost", _toggle_effect.bind("showGhost"))
+			_sheet_heading("Acessibilidade")
+			_sheet_toggle("Movimento reduzido", "reducedMotion", _toggle_effect.bind("reducedMotion"))
+			_sheet_toggle("Efeitos luminosos", "lightEffects", _toggle_effect.bind("lightEffects"))
 			if OS.has_feature("android"):
-				_sheet_button("Vibração · %s" % _toggle_text(progress.data.haptics), _toggle_effect.bind("haptics"))
-			if platform != null and privacy_required:
-				_sheet_button("Opções de privacidade", platform.privacyOptions)
-			_sheet_button("Política de privacidade", _open_privacy_policy)
+				_sheet_toggle("Vibração", "haptics", _toggle_effect.bind("haptics"))
+			_sheet_heading("Áudio")
+			_sheet_toggle("Som", "sound", _toggle_sound)
+			_volume_control()
 			_sheet_heading("Gráficos")
 			for option in [["auto", "Automática"], ["eco", "Econômica"], ["balanced", "Balanceada"], ["high", "Alta"]]:
 				var label: String = option[1] + (" · Selecionada" if progress.data.choice == option[0] else "")
 				_sheet_button(label, _select_quality.bind(option[0]))
-			_sheet_button("Limite de 30 FPS · %s" % ("Ligado" if progress.data.cap30 else "Desligado"), _toggle_cap)
+			_sheet_toggle("Limite de 30 FPS", "cap30", _toggle_cap)
 			var note := _label(13, MUTED)
 			note.text = "O limite de quadros é aplicado no perfil Econômica."
 			note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			sheet_rows.add_child(note)
+			_sheet_heading("Privacidade")
+			if platform != null and privacy_required:
+				_sheet_button("Opções de privacidade", platform.privacyOptions)
+			_sheet_button("Política de privacidade", _open_privacy_policy)
 			if progress.save_problem:
 				_sheet_heading("O último salvamento não pôde ser verificado.")
 	scroll.set_deferred("scroll_vertical", position)
@@ -840,44 +883,141 @@ func _open_sheet(section: String, feedback := "") -> void:
 			break
 
 
-func _hangar() -> void:
+func _atlas() -> void:
+	var catalog := Progress.atlas_catalog()
+	sheet_note.text = "%d / %d descobertas" % [progress.data.atlas.size(), catalog.size()]
+	_sheet_button("Histórico de viagens", _open_sheet.bind("Viagens"))
+	_catalog_tabs(ATLAS_GROUPS, atlas_tab, _select_atlas_tab)
+	var entries: Array[Dictionary] = []
+	var first_known := -1
+	for id: String in catalog:
+		var group := 0 if id.begins_with("biome-") else (1 if id.begins_with("planet-") else 2)
+		if group != atlas_tab:
+			continue
+		if not progress.data.atlas.has(id):
+			entries.append({"label": "Desconhecido", "locked": true})
+			continue
+		if first_known < 0:
+			first_known = entries.size()
+		var texture := _planet_thumbnail(int(id.get_slice("-", 1))) if group == 1 else _atlas_symbol(id, group)
+		entries.append({"label": catalog[id][0], "description": catalog[id][1], "texture": texture})
+	if atlas_selection < 0:
+		atlas_selection = maxi(0, first_known)
+	var gallery := AtlasPanel.instantiate()
+	sheet_rows.add_child(gallery)
+	gallery.selected.connect(_select_atlas_entry)
+	gallery.configure(entries, atlas_selection, _button)
+
+
+func _select_atlas_tab(index: int) -> void:
+	atlas_tab = index
+	atlas_selection = -1
+	_open_sheet("Atlas")
+	scroll.set_deferred("scroll_vertical", 0)
+
+
+func _select_atlas_entry(index: int) -> void:
+	atlas_selection = index
+
+
+func _atlas_symbol(id: String, group: int) -> Texture2D:
+	if group == 0:
+		if not classic_visual and visual.sky != null:
+			var thumbnail := AtlasTexture.new()
+			thumbnail.atlas = visual.sky
+			thumbnail.region = Rect2(135, int(id.get_slice("-", 1)) * 180 + 100, 290, 260)
+			return thumbnail
+		return _planet_thumbnail(int(id.get_slice("-", 1)))
+	return _old_atlas_cell(CRYSTAL_CELL if id == "crystals" else PARTICLE_CELL)
+
+
+func _catalog_tabs(titles: Array, current_index: int, callback: Callable) -> void:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 7)
 	sheet_rows.add_child(tabs)
-	for index in 3:
-		var tab := _button(["Naves", "Rastros", "Itens"][index])
+	for index in titles.size():
+		var tab := _button(titles[index])
 		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		tab.pressed.connect(_hangar_tab.bind(index))
+		tab.pressed.connect(callback.bind(index))
 		tabs.add_child(tab)
-		if index == hangar_tab:
+		if index == current_index:
 			tab.add_theme_stylebox_override("normal", _surface(Color("#1b3b40"), MINT, 12))
 			tab.add_theme_color_override("font_color", MINT)
-			tab.grab_focus()
-	if hangar_tab == 2:
-		for item: Array in Progress.ITEMS:
-			var container := _sheet_card()
-			_card_caption(container, item[1], 17, FONT_COLOR)
-			var description := "Salva a nave após uma colisão" if item[0] == "shields" else "+15% de força no próximo lançamento"
-			_card_caption(container, description + " · Estoque %d" % progress.data[item[0]], 13, MUTED)
-			var purchase := _button("Comprar · %d poeira" % item[2])
-			purchase.pressed.connect(_buy_item.bind(item))
-			container.add_child(purchase)
-		if platform != null:
-			_sheet_button("Anúncio premiado · +150 poeira", _show_ad.bind("dust"))
-		return
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 7)
-	grid.add_theme_constant_override("v_separation", 7)
-	sheet_rows.add_child(grid)
-	for item: Array in (Progress.TRAILS if hangar_tab == 1 else Progress.SHIPS):
-		_shop_cosmetic(grid, item, hangar_tab == 1)
+
+
+func _hangar() -> void:
+	_catalog_tabs(["Naves", "Rastros", "Itens"], hangar_tab, _hangar_tab)
+	var catalog: Array = [Progress.SHIPS, Progress.TRAILS, Progress.ITEMS][hangar_tab]
+	var entries: Array[Dictionary] = []
+	for index in catalog.size():
+		var item: Array = catalog[index]
+		if hangar_tab == 2:
+			var stock := "Estoque: %d" % progress.data[item[0]]
+			var effect := "Recupera a nave após uma falha elegível" if item[0] == "shields" else "+15% de força no próximo lançamento"
+			entries.append({"label": item[1], "description": "%s · %s" % [effect, stock],
+				"texture": _old_atlas_cell(CRYSTAL_CELL), "tint": Color("#6ee7ff") if item[0] == "shields" else Color("#ffd184"),
+				"action": "Comprar · %d poeira" % item[2], "purchase": true,
+				"disabled": progress.data.coins < item[2] or progress.data[item[0]] >= Progress.LIMIT})
+			continue
+		var is_trail := hangar_tab == 1
+		var owned: bool = progress.data["ownedTrails" if is_trail else "owned"].has(item[0])
+		var equipped: bool = progress.data["selectedTrail" if is_trail else "selected"] == item[0]
+		var status := "Equipado" if equipped else ("Disponível para equipar" if owned else "Bloqueado · %d poeira" % item[3])
+		var thumbnail: Texture2D = _old_atlas_cell(PARTICLE_CELL) if is_trail else _ship_thumbnail(index)
+		var tint := Color(item[2]) if is_trail else Color.WHITE.lerp(Color(item[2]), 0.26)
+		entries.append({"label": item[1], "description": status, "texture": thumbnail, "tint": tint,
+			"action": "Equipado" if equipped else ("Equipar" if owned else "Comprar · %d poeira" % item[3]),
+			"purchase": not owned, "disabled": equipped or (not owned and progress.data.coins < item[3])})
+	var gallery := HangarPanel.instantiate()
+	sheet_rows.add_child(gallery)
+	gallery.selected.connect(_select_hangar_entry)
+	gallery.confirmed.connect(_confirm_hangar.bind(catalog, hangar_tab))
+	gallery.configure(entries, hangar_selection[hangar_tab], _button)
+	if hangar_tab == 2 and platform != null:
+		_sheet_button("Anúncio premiado · +150 poeira", _show_ad.bind("dust"))
 
 
 func _hangar_tab(index: int) -> void:
 	hangar_tab = index
-	scroll.scroll_vertical = 0
 	_open_sheet("Hangar")
+	scroll.set_deferred("scroll_vertical", 0)
+
+
+func _select_hangar_entry(index: int) -> void:
+	hangar_selection[hangar_tab] = index
+
+
+func _confirm_hangar(index: int, purchase: bool, catalog: Array, tab: int) -> void:
+	if sheet_name != "Hangar" or tab != hangar_tab or index < 0 or index >= catalog.size():
+		return
+	var item: Array = catalog[index]
+	if tab == 2:
+		_buy_item(item)
+		return
+	var is_trail := tab == 1
+	var owned: bool = progress.data["ownedTrails" if is_trail else "owned"].has(item[0])
+	if not purchase and owned:
+		_equip(item, is_trail)
+	elif purchase and progress.purchase_cosmetic(item, is_trail):
+		_open_sheet("Hangar", "%s adquirido · %d poeira restante" % [item[1], progress.data.coins])
+
+
+func _old_atlas_cell(region: Rect2) -> Texture2D:
+	if atlas == null:
+		return null
+	var texture := AtlasTexture.new()
+	texture.atlas = atlas
+	texture.region = region
+	texture.filter_clip = true
+	return texture
+
+
+func _planet_thumbnail(terrain: int) -> Texture2D:
+	return visual.planet_texture(terrain) if not classic_visual and visual.atlas != null else _old_atlas_cell(PLANET_CELL)
+
+
+func _ship_thumbnail(index: int) -> Texture2D:
+	return visual.ship_texture(index) if not classic_visual and visual.atlas != null else null
 
 
 func _sheet_card() -> VBoxContainer:
@@ -914,10 +1054,12 @@ func _mission_card(mission: Dictionary) -> void:
 	bar.add_theme_stylebox_override("background", _style(Color("#263453"), 3))
 	bar.add_theme_stylebox_override("fill", _style(MINT, 3))
 	card.add_child(bar)
-	var reward := _button("Recolhida" if claimed else "Recolher %d poeira" % mission.reward)
-	reward.disabled = claimed or value < mission.target
-	reward.pressed.connect(_claim.bind(mission.id))
-	card.add_child(reward)
+	if claimed:
+		_card_caption(card, "Resgatada", 13, MINT)
+	elif value >= mission.target:
+		var reward := _button("Resgatar %d poeira" % mission.reward)
+		reward.pressed.connect(_claim.bind(mission.id))
+		card.add_child(reward)
 
 
 func _sheet_heading(copy: String) -> void:
@@ -935,27 +1077,14 @@ func _sheet_button(copy: String, callback: Callable) -> Button:
 	return button
 
 
-func _shop_cosmetic(grid: GridContainer, item: Array, is_trail: bool) -> void:
-	var selected: String = progress.data.selectedTrail if is_trail else progress.data.selected
-	var owned: Array = progress.data.ownedTrails if is_trail else progress.data.owned
-	var status := "Equipado" if selected == item[0] else ("Equipar" if owned.has(item[0]) else "%d poeira" % item[3])
-	var card := _button("")
-	card.custom_minimum_size = Vector2(136, 91)
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.tooltip_text = "%s · %s" % [item[1], status]
-	card.accessibility_name = card.tooltip_text
-	card.pressed.connect(_equip.bind(item, is_trail))
-	grid.add_child(card)
-	var accent := Panel.new()
-	accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	accent.add_theme_stylebox_override("panel", _style(Color(item[2]), 4))
-	_place(card, accent, Rect2(12, 14, 27, 5))
-	var name_label := _label(17, FONT_COLOR)
-	name_label.text = item[1]
-	_place(card, name_label, Rect2(12, 25, 125, 23))
-	var status_label := _label(13, MINT if selected == item[0] else MUTED)
-	status_label.text = status
-	_place(card, status_label, Rect2(12, 55, 125, 20))
+func _sheet_toggle(copy: String, key: String, callback: Callable) -> void:
+	var toggle := CheckButton.new()
+	toggle.text = copy
+	toggle.button_pressed = bool(progress.data[key])
+	toggle.custom_minimum_size.y = 48
+	toggle.add_theme_font_override("font", DISPLAY_FACE)
+	toggle.pressed.connect(callback)
+	sheet_rows.add_child(toggle)
 
 
 func _equip(item: Array, is_trail: bool) -> void:
@@ -1077,6 +1206,19 @@ func _ad_result(ticket: String, shown: bool, rewarded: bool) -> void:
 
 func _ad_failure(shown: bool) -> String:
 	return "Anúncio encerrado sem recompensa." if shown else "Anúncio indisponível agora."
+
+
+func _toggle_visual() -> void:
+	classic_visual = not classic_visual
+	progress.data.classicVisual = classic_visual
+	progress.commit()
+	classic_title.visible = classic_visual
+	orbital_title.visible = not classic_visual
+	_primary(play_button)
+	_primary(action)
+	visual_camera_offset = 0.0
+	_open_sheet("Configurações")
+	queue_redraw()
 
 
 func _toggle_sound() -> void:
@@ -1278,8 +1420,11 @@ func _process(delta: float) -> void:
 		_prepare_menu()
 	elif screen == Screen.PLAY and atlas == null:
 		_load_atlas()
-	elif screen == Screen.PLAY and star_tiles.size() < 3 and delta < 0.023:
-		_prepare_star_tile()
+	elif screen == Screen.PLAY and delta < 0.023:
+		if not classic_visual and visual.prepare():
+			queue_redraw()
+		elif star_tiles.size() < 3:
+			_prepare_star_tile()
 	if screen != Screen.PLAY:
 		return
 	var aiming := active_pointer != NO_POINTER
@@ -1289,7 +1434,8 @@ func _process(delta: float) -> void:
 	if screen != Screen.PLAY:
 		return
 	particle_age = minf(1.0, particle_age + delta / 0.36)
-	landing_age = minf(1.0, landing_age + delta / 0.52)
+	landing_age = minf(1.0, landing_age + delta / (0.52 if classic_visual else 0.28))
+	_update_visual_camera(delta)
 	message_left = maxf(0.0, message_left - delta)
 	_adjust_quality(delta)
 	sound.score = model.score
@@ -1334,9 +1480,18 @@ func _launch_planet() -> Model.Entity:
 
 func _prepare_menu() -> void:
 	menu_frames += 1
-	if menu_frames < 3 or not sheet_name.is_empty():
+	if menu_frames < 3:
 		return
 	if atlas == null and _load_atlas():
+		return
+	if not classic_visual:
+		var needs_thumbnails := visual.atlas == null
+		if visual.prepare():
+			if needs_thumbnails and visual.atlas != null and sheet_name in ["Hangar", "Atlas"]:
+				_open_sheet(sheet_name)
+			queue_redraw()
+			return
+	if not sheet_name.is_empty():
 		return
 	if star_tiles.size() < 3:
 		_prepare_star_tile()
@@ -1379,6 +1534,20 @@ func _load_atlas() -> bool:
 	return false
 
 
+func _update_visual_camera(delta: float) -> void:
+	if classic_visual or training:
+		return
+	var desired := 0.0
+	if model.mode == Mode.ORBIT:
+		var top := INF
+		for target in model.entities:
+			if target.target:
+				top = minf(top, target.position_at(model.world_time).y - target.radius - 9.0)
+		var available := maxf(0.0, SIZE.y - 105.0 - (model.ship.position.y - model.camera_y))
+		desired = -clampf(103.0 - (top - model.camera_y), 0.0, available)
+	visual_camera_offset = lerpf(visual_camera_offset, desired, minf(1.0, delta * 13.0))
+
+
 func _after_step() -> void:
 	if screen != Screen.PLAY:
 		return
@@ -1400,6 +1569,7 @@ func _after_step() -> void:
 				recent_planets.pop_front()
 			recent_planets.append({"center": last_planet.center, "radius": last_planet.radius, "tint": last_planet.tint})
 		last_planet = model.current
+		aim_learned = true
 		model.entities = sectors.activate(model.current, model.score + 1, model.world_time, model.entities)
 		trail.clear()
 		_reset_aim()
@@ -1409,8 +1579,7 @@ func _after_step() -> void:
 		if not event_hint.is_empty():
 			_notice(event_hint)
 		if model.score % 5 == 0 and chosen_upgrades.size() < UPGRADES.size():
-			screen = Screen.UPGRADE
-			_show_overlay("Melhoria de viagem", "Escolha um efeito para esta viagem.", "Seguir sem melhoria")
+			_show_upgrade()
 		_update_hud()
 	elif not training and model.mode == Mode.LOST and (orbit_shield or progress.data.shields > 0):
 		var temporary := orbit_shield
@@ -1477,6 +1646,9 @@ func _reward(amount: int) -> void:
 func _register_landing() -> void:
 	progress.data.best = maxi(progress.data.best, model.score)
 	progress.discover("planet-%d" % model.current.terrain)
+	if visited_planets.size() == 5:
+		visited_planets.pop_front()
+	visited_planets.append({"terrain": model.current.terrain, "tint": model.current.tint})
 	_reward(model.landing_reward * (model.current.route + 1))
 	progress.record("reach", model.score)
 	progress.record("land", 1)
@@ -1528,7 +1700,7 @@ func _landing_label() -> String:
 
 
 func _landing_feedback() -> void:
-	landing_origin = model.current.center
+	landing_origin = model.current.center if classic_visual else model.landing_contact
 	landing_age = 0.0
 	landing_perfect = model.streak > 0
 	if landing_perfect:
@@ -1542,7 +1714,7 @@ func _landing_feedback() -> void:
 func _loss_description() -> String:
 	match model.loss:
 		Model.Loss.MINE:
-			return "Você atingiu uma mina. Use a previsão para contorná-la."
+			return "Você atingiu uma mina. Passe pelo lado aberto."
 		Model.Loss.OUT_OF_BOUNDS:
 			return "A nave saiu da área de voo. Experimente um lançamento mais curto."
 		Model.Loss.IMPACT:
@@ -1582,10 +1754,16 @@ func _finish(copy: String, defeated := false, forfeited := 0) -> void:
 	progress.commit()
 	sound.stop_music()
 	_update_hud()
-	var summary := "%s\n\n%d pousos · %d perfeitos\nMelhor combo ×%d · %d poeira obtida\n%s" % [
-		copy, model.score, model.perfect_landings, model.best_streak, run_dust, _record_label(),
+	var summary := "%s\n\n%d perfeitos · Melhor combo ×%d\n%d poeira obtida\n%s" % [
+		copy, model.perfect_landings, model.best_streak, run_dust, _record_label(),
 	]
-	_show_overlay("Viagem encerrada", summary, "Jogar novamente", true)
+	_show_overlay("%d pouso%s" % [model.score, "" if model.score == 1 else "s"], summary, "Jogar novamente", true)
+	var textures: Array[Texture2D] = []
+	var colors: Array[Color] = []
+	for planet in visited_planets:
+		textures.append(_planet_thumbnail(planet.terrain))
+		colors.append(planet.tint if classic_visual else Color.WHITE)
+	trip_result.show_route(textures, colors)
 	controls["Continuar com anúncio"].visible = defeated and platform != null and not continued
 	if defeated and progress.data.runs >= 3 and progress.data.runs % 2 == 1:
 		_show_ad("interstitial")
@@ -1605,7 +1783,7 @@ func _prepare_particles() -> void:
 
 func _draw() -> void:
 	var alpha := clampf(model.accumulator / Model.STEP, 0.0, 1.0)
-	var camera := Vector2(0, lerpf(model.previous_camera_y, model.camera_y, alpha))
+	var camera := Vector2(0, lerpf(model.previous_camera_y, model.camera_y, alpha) + visual_camera_offset)
 	_draw_sky(camera.y if screen != Screen.MENU else 0.0)
 	if screen == Screen.MENU:
 		_draw_home_system()
@@ -1627,8 +1805,9 @@ func _draw() -> void:
 		if not training and model.score == 0 and ghost_replay.size() >= 2:
 			_draw_ghost(camera)
 		var trail_tint := progress.selected_color(true)
-		for index in trail.size():
-			var strength := float(index + 1) / trail.size()
+		var trail_start := 0 if classic_visual else maxi(0, trail.size() - (12 if _near_hazard() else 25))
+		for index in range(trail_start, trail.size()):
+			var strength := float(index + 1 - trail_start) / (trail.size() - trail_start)
 			_draw_sprite(trail[index] - camera, 2.5 * strength, PARTICLE_CELL, Color(trail_tint, strength * 0.65))
 	if particle_age < 1.0:
 		for index in particle_count:
@@ -1641,6 +1820,13 @@ func _draw() -> void:
 		var ship_position := model.previous_ship.lerp(model.ship.position, alpha) - camera
 		var direction := model.ship.velocity.angle() if model.mode == Mode.FLIGHT else angle
 		_draw_ship(ship_position, direction)
+
+
+func _near_hazard() -> bool:
+	for entity in model.entities:
+		if entity.kind > Kind.PLANET and entity.kind < Kind.BOOST and Model.touches(model.ship.position, entity, model.world_time, 42.0):
+			return true
+	return false
 
 
 func _draw_trajectory(camera: Vector2) -> void:
@@ -1667,8 +1853,12 @@ func _draw_trajectory(camera: Vector2) -> void:
 	draw_arc(origin, radius, -PI / 2.0, -PI / 2.0 + TAU * charge, 28, MINT, 2.5, true)
 	var endpoint := path[-1]
 	if training and prediction.impact != null and prediction.impact.target:
-		draw_arc(prediction.impact_center - camera, prediction.impact.radius + 7, 0, TAU, 40, color, 2.8, true)
-		_symbol(endpoint, "landing", color, 9.0)
+		if classic_visual:
+			draw_arc(prediction.impact_center - camera, prediction.impact.radius + 7, 0, TAU, 40, color, 2.8, true)
+			_symbol(endpoint, "landing", color, 9.0)
+		else:
+			draw_circle(endpoint, 6.0, color, false, 2.0, true)
+			draw_circle(endpoint, 2.0, color, true, -1, true)
 	elif training and (prediction.impact != null or prediction.escaped):
 		_symbol(endpoint, "warning", color, 9.0)
 	elif training:
@@ -1687,11 +1877,12 @@ func _draw_ghost(camera: Vector2) -> void:
 	var ghost := PackedVector2Array([Vector2(10, 0), Vector2(-7, 6), Vector2(-4, 0), Vector2(-7, -6), Vector2(10, 0)])
 	for point in ghost.size():
 		ghost[point] = at + ghost[point].rotated(direction)
-	draw_polyline(ghost, Color("#85c3ffb8"), 1.7, true)
+	for vertex in range(1, ghost.size()):
+		draw_dashed_line(ghost[vertex - 1], ghost[vertex], Color("#85c3ffd9"), 1.5, 2.8, true, true)
 
 
 func _draw_landing_ring(at: Vector2) -> void:
-	var radius: float = model.current.radius + 7.0
+	var radius: float = model.current.radius + 7.0 if classic_visual else 9.0
 	var tint := MINT if landing_perfect else Color("#c6d5f8")
 	if progress.data.reducedMotion:
 		tint.a = 0.68 if progress.data.lightEffects else 0.40
@@ -1708,16 +1899,36 @@ func _draw_sky(camera: float) -> void:
 	var skies := [Color("#070b20"), Color("#12091e"), Color("#170b15")]
 	var clouds := [Color("#26316c"), Color("#5d226e"), Color("#6c273a")]
 	draw_rect(Rect2(Vector2.ZERO, SIZE), skies[region])
+	if not classic_visual and visual.sky != null:
+		var sky_tint := [Color("#a9b7de"), Color("#c0a1e0"), Color("#e6a5a2")]
+		draw_texture_rect(visual.sky, Rect2(Vector2.ZERO, SIZE), false, Color(sky_tint[region], 0.83))
+		if region == 1 and quality != "eco":
+			_draw_glow(Vector2(-49, 231), 155.0, Color("#ac67e94e"))
+			_draw_glow(Vector2(467, 451), 170.0, Color("#a444995b"))
+		return
 	_draw_glow(Vector2(30, 130), 310, clouds[region])
 	_draw_glow(Vector2(419, 535), 285, Color("#113047"))
 	for index in (mini(2, star_tiles.size()) if quality == "eco" else star_tiles.size()):
-		var offset := fposmod(-camera * (0.09 + index * 0.05), SIZE.y)
+		var offset := 0.0 if progress.data.reducedMotion else fposmod(-camera * (0.09 + index * 0.05), SIZE.y)
 		draw_texture(star_tiles[index], Vector2(0, offset))
 		if offset > 0.0:
 			draw_texture(star_tiles[index], Vector2(0, offset - SIZE.y))
 
 
 func _draw_home_system() -> void:
+	if not classic_visual and visual.atlas != null:
+		var central := Vector2(238, 316)
+		OrbitalTheme.draw_rings(self, central, 103, false)
+		_draw_planet(central, 103, Color("#7864e8"), false, 1)
+		OrbitalTheme.draw_rings(self, central, 103, true)
+		_draw_planet(Vector2(66, 283), 23, Color("#43b9e3"), false, 0)
+		_draw_planet(Vector2(373, 208), 19, Color("#ffb36b"), false, 2)
+		for step in 13:
+			var t := step / 13.0
+			var at := Vector2(37, 419).lerp(Vector2(145, 394), t) + Vector2(0, sin(t * PI) * 9)
+			_draw_sprite(at, 0.9 + t, PARTICLE_CELL, Color(MINT, t * 0.7))
+		_draw_ship(Vector2(145, 394), -0.81, 42)
+		return
 	var center := Vector2(281, 280)
 	_draw_glow(center, 194, Color("#5674dd75"))
 	_draw_glow(Vector2(400, 297), 157, Color("#267da44c"))
@@ -1756,6 +1967,15 @@ func _draw_glow(at: Vector2, radius: float, tint: Color) -> void:
 
 
 func _draw_planet(at: Vector2, radius: float, tint: Color, target: bool, terrain := -1) -> void:
+	if not classic_visual and visual.atlas != null:
+		_draw_glow(at, radius * 1.62, Color(tint, 0.27))
+		var extent := Vector2.ONE * radius
+		draw_texture_rect_region(visual.atlas, Rect2(at - extent, extent * 2), OrbitalTheme.planet_region(terrain), Color.WHITE, false, true)
+		if target:
+			var marker := Color("#d8e9fd9c")
+			draw_arc(at, radius + 5.5, -0.66, 0.44, 12, marker, 1.3, true)
+			draw_arc(at, radius + 5.5, 2.49, 3.59, 12, marker, 1.3, true)
+		return
 	var glow_alpha := 0.30 if terrain == 2 else 0.37
 	_draw_glow(at, radius * 1.9, Color(tint, glow_alpha))
 	_draw_sprite(at, radius, PLANET_CELL, tint)
@@ -1837,7 +2057,12 @@ func _draw_entity(entity: Model.Entity, at: Vector2) -> void:
 			elif entity.kind == Kind.PHASE:
 				tint = Color("#c894ff")
 			_draw_glow(at, entity.radius * 2.1, Color(tint, 0.6))
-			_draw_sprite(at, entity.radius * 0.72, CRYSTAL_CELL, tint)
+			if not classic_visual and entity.kind in [Kind.DUST, Kind.CACHE]:
+				var extent := entity.radius * 0.67
+				draw_colored_polygon(_shape(at, extent, [Vector2.UP, Vector2(0.62, 0),
+					Vector2.DOWN, Vector2(-0.62, 0)]), tint)
+			else:
+				_draw_sprite(at, entity.radius * 0.72, CRYSTAL_CELL, tint)
 			if entity.discovery == "crystals":
 				_draw_sprite(at + Vector2(-11, 4), 5, CRYSTAL_CELL, tint)
 				_draw_sprite(at + Vector2(11, 4), 5, CRYSTAL_CELL, tint)
@@ -1850,9 +2075,27 @@ func _draw_entity(entity: Model.Entity, at: Vector2) -> void:
 		_:
 			var hazard_icon: String = {Kind.BLACK_HOLE: "hole", Kind.PULSAR: "pulse", Kind.ASTEROID: "rock", Kind.MINE: "mine"}[entity.kind]
 			_symbol(at, hazard_icon, Color("#ffad91"), maxf(10, entity.radius))
+			if not classic_visual and entity.discovery == "meteors":
+				var now := entity.position_at(model.world_time)
+				var velocity := entity.position_at(model.world_time + Model.STEP) - now
+				var back := -velocity.normalized()
+				for mark in 2:
+					var side := back.orthogonal() * (3 - 6 * mark)
+					var length := 5.0 if progress.data.reducedMotion else 12.0
+					draw_line(at + back * 14 + side, at + back * (14 + length) + side, Color("#ffad918c"), 1.4, true)
 
 
-func _draw_ship(at: Vector2, direction: float) -> void:
+func _draw_ship(at: Vector2, direction: float, sprite_size := 35.0) -> void:
+	if not classic_visual and visual.atlas != null:
+		var index := progress.ship_index()
+		_draw_glow(at, sprite_size * 0.66, Color(progress.selected_color(false), 0.36 if progress.data.lightEffects else 0.17))
+		draw_set_transform(at, direction + PI / 2.0)
+		draw_texture_rect_region(visual.atlas, Rect2(Vector2.ONE * -sprite_size * 0.5, Vector2.ONE * sprite_size),
+			OrbitalTheme.ship_region(index), Color.WHITE.lerp(progress.selected_color(false), 0.23), false, true)
+		draw_set_transform(Vector2.ZERO)
+		if model.phase_charges > 0:
+			draw_arc(at, 15.0, 0.0, TAU, 28, Color("#d9adff"), 1.6, true)
+		return
 	var ship_points := PackedVector2Array([Vector2(11, 0), Vector2(-8, 7), Vector2(-6, 2), Vector2(-12, 0), Vector2(-6, -2), Vector2(-8, -7)])
 	for index in ship_points.size():
 		ship_points[index] = at + ship_points[index].rotated(direction)
@@ -1880,6 +2123,30 @@ func _discover_sector() -> String:
 	return ""
 
 
+func _show_upgrade() -> void:
+	screen = Screen.UPGRADE
+	upgrade_selection = -1
+	for child in upgrade_panel.get_children():
+		upgrade_panel.remove_child(child)
+		child.queue_free()
+	upgrade_panel.options.clear()
+	upgrade_panel.configure(UPGRADES, UPGRADE_DETAILS, chosen_upgrades, _button)
+	_show_overlay("Melhoria de viagem", "Escolha um efeito para esta viagem.", "Equipar melhoria")
+	for option: Button in upgrade_panel.options:
+		if not option.disabled:
+			option.grab_focus()
+			break
+
+
+func _select_upgrade(index: int) -> void:
+	if screen != Screen.UPGRADE or index < 0 or index >= UPGRADES.size() or chosen_upgrades.has(index):
+		return
+	upgrade_selection = index
+	details.text = UPGRADE_DETAILS[index]
+	action.disabled = false
+	action.grab_focus()
+
+
 func _choose_upgrade(index: int) -> void:
 	if screen != Screen.UPGRADE:
 		return
@@ -1889,11 +2156,13 @@ func _choose_upgrade(index: int) -> void:
 			0: orbit_shield = true
 			1: model.expanded_preview = true
 			2: model.stabilized = true
-		_notice(UPGRADES[index].get_slice(" · ", 0) + " equipado")
+		_notice(UPGRADES[index] + " equipado")
 	_resume_game()
 
 
 func _replay_visit(visit: Dictionary) -> void:
+	if visit.layout != Universe.LAYOUT_VERSION or visit.ghost.is_empty():
+		return
 	_begin(visit.seed)
 	ghost_replay = visit.ghost if progress.data.showGhost else []
 

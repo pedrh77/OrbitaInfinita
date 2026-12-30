@@ -82,6 +82,7 @@ var streak := 0
 var best_streak := 0
 var perfect_landings := 0
 var landing_reward := 0
+var landing_contact := Vector2.ZERO
 var loss := Loss.NONE
 var impact_kind: int = -1
 var phase_charges := 0
@@ -222,6 +223,7 @@ func recover_to_orbit() -> void:
 
 
 func _land(planet: Entity) -> void:
+	landing_contact = ship.position
 	streak = streak + 1 if _is_perfect(ship.velocity) else 0
 	if streak > 0:
 		perfect_landings += 1

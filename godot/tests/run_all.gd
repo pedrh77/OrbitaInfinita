@@ -304,8 +304,26 @@ func _check_scene() -> void:
 	_check(view.progress.data.best == 1 and view.progress.data.coins == 5, "Pouso perfeito concede poeira e grava recorde")
 	view._pause_game()
 	view._open_sheet("Hangar")
-	_check(view.sheet.visible and view.sheet_rows.get_child(view.sheet_rows.get_child_count() - 1).get_child_count() == 9,
-		"Hangar abre com os nove cartões de nave")
+	var hangar: Node = view.sheet_rows.get_child(view.sheet_rows.get_child_count() - 1)
+	_check(view.sheet.visible and hangar.tiles.get_child_count() == 9, "Hangar abre com os nove cartões de nave")
+	view.progress.credit(300)
+	view._open_sheet("Hangar")
+	hangar = view.sheet_rows.get_child(view.sheet_rows.get_child_count() - 1)
+	var starting_coins: int = view.progress.data.coins
+	hangar.tiles.get_child(1).pressed.emit()
+	hangar.primary.pressed.emit()
+	hangar.cancel.pressed.emit()
+	_check(view.progress.data.coins == starting_coins and view.progress.data.selected == "cometa"
+		and not view.progress.data.owned.has("solar"), "Prévia e cancelamento não compram nem equipam")
+	hangar.primary.pressed.emit()
+	hangar.primary.pressed.emit()
+	_check(view.progress.data.coins == starting_coins - 120 and view.progress.data.selected == "cometa"
+		and view.progress.data.owned.has("solar"), "Compra confirmada libera a nave sem equipá-la")
+	hangar = view.sheet_rows.get_child(view.sheet_rows.get_child_count() - 1)
+	hangar.primary.pressed.emit()
+	_check(view.progress.data.coins == starting_coins - 120 and view.progress.data.selected == "solar",
+		"Equipar uma nave adquirida não cobra novamente")
+	view.progress.credit(-180)
 	view._open_sheet("Missões")
 	_check(view.progress.daily().size() == 6 and view.sheet_rows.get_child_count() == 6, "Painel exibe as seis missões")
 	view._close_sheet()
@@ -322,6 +340,26 @@ func _check_scene() -> void:
 	_check(view.details.text.contains("1 perfeitos") and view.details.text.contains("Melhor combo ×1")
 		and view.details.text.contains("5 poeira obtida") and view.details.text.contains("Novo recorde"),
 		"Resumo mostra precisão, combo, poeira bruta e recorde")
+	_check(view.trip_result.visible and view.trip_result.get_child_count() == 1,
+		"Resumo mostra apenas destinos visitados nesta viagem")
+	view._show_menu()
+	var old_route: Dictionary = reopened.data.history[0].duplicate(true)
+	old_route.layout = 0
+	view.progress.data.history.push_back(old_route)
+	view._open_sheet("Viagens")
+	var previous: Control = view.sheet_rows.get_child(view.sheet_rows.get_child_count() - 1).get_child(0)
+	_check(previous.get_child(previous.get_child_count() - 1).text == "Rota de uma versão anterior",
+		"Viagem antiga fica legível sem oferecer replay incompatível")
+	var before_offline: int = view.progress.data.coins
+	view._show_ad("dust")
+	_check(view.progress.data.coins == before_offline and view.ad_context.is_empty(),
+		"Anúncio sem plugin não altera saldo nem abre transação")
+	view._open_sheet("Configurações")
+	view._toggle_visual()
+	_check(view.classic_visual and view.classic_title.visible and not view.orbital_title.visible
+		and view.progress.data.classicVisual, "Ajustes restauram a arte clássica e guardam a opção")
+	view._toggle_visual()
+	view._show_menu()
 	_check_training(view)
 	_check_recovery(view)
 	_check_upgrade(view)
@@ -344,7 +382,10 @@ func _check_upgrade(view: Node) -> void:
 			if view.model.score > landing or view.screen != view.Screen.PLAY:
 				break
 	_check(view.model.score == 5 and view.screen == view.Screen.UPGRADE, "Quinto pouso oferece melhorias em órbita")
-	view.controls[view.UPGRADES[1]].pressed.emit()
+	_check(view.action.disabled and not view.model.expanded_preview, "Confirmação de melhoria exige seleção")
+	view.upgrade_panel.options[1].pressed.emit()
+	_check(not view.action.disabled and not view.model.expanded_preview, "Selecionar melhoria não aplica o efeito")
+	view.action.pressed.emit()
 	_check(view.model.expanded_preview and view.screen == view.Screen.PLAY,
 		"Mira avançada ativa a previsão estendida e retoma a viagem")
 	view._begin(882731)
