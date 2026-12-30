@@ -4,6 +4,7 @@ const Model := preload("res://core/flight_model.gd")
 const Progress := preload("res://core/progress.gd")
 const Audio := preload("res://core/flight_audio.gd")
 const SectorStream := preload("res://core/sector_stream.gd")
+const Universe := SectorStream.Generator
 const Training := preload("res://core/flight_training.gd")
 const DISPLAY_FACE := preload("res://assets/fonts/SpaceGrotesk.ttf")
 const Kind := Model.Kind
@@ -15,7 +16,10 @@ const ACCENT := Color("#a997ff")
 const MINT := Color("#88f3d2")
 const PANEL_COLOR := Color("#10172a")
 const HAIRLINE := Color("#3a4665")
-const AIM_INTERVAL := 0.05
+const AIM_INTERVAL := 1.0 / 30.0
+const AIM_DEADZONE := 12.0
+const GHOST_STRIDE := 6
+const UPGRADES := ["Escudo orbital · 1 colisão", "Mira avançada · +0,53 s", "Estabilizador · pousos mais tolerantes"]
 const NO_POINTER := -3
 const KEYBOARD := -2
 const MOUSE := -1
@@ -24,7 +28,7 @@ const PLANET_CELL := Rect2(0, 0, 64, 64)
 const PARTICLE_CELL := Rect2(64, 0, 64, 64)
 const CRYSTAL_CELL := Rect2(128, 0, 64, 64)
 
-enum Screen { MENU, PLAY, PAUSED, OVER, QUIT }
+enum Screen { MENU, PLAY, PAUSED, OVER, QUIT, UPGRADE }
 
 var model := Model.new()
 var progress := Progress.new()
@@ -56,6 +60,15 @@ var angle := -PI / 2.0
 var charge := 0.35
 var preview_remaining := 0.0
 var run_seed := 0
+var aim_armed := false
+var orbit_shield := false
+var chosen_upgrades: Array[int] = []
+var flight_tick := 0
+var run_ghost: Array = []
+var ghost_replay: Array = []
+var history_written := false
+var run_date := 0
+var biome_seen := 0
 var shown_score := 0
 var run_best := 0
 var run_dust := 0
@@ -258,6 +271,11 @@ func _build_interface() -> void:
 		button.pressed.connect(item[1])
 		controls[item[0]] = button
 		column.add_child(button)
+	for index in UPGRADES.size():
+		var upgrade := _button(UPGRADES[index])
+		upgrade.pressed.connect(_choose_upgrade.bind(index))
+		controls[UPGRADES[index]] = upgrade
+		column.add_child(upgrade)
 	_build_sheet(surface)
 
 
@@ -301,6 +319,10 @@ func _build_home() -> void:
 	settings.add_theme_font_size_override("font_size", 13)
 	settings.pressed.connect(_open_sheet.bind("Configurações"))
 	_place(home, settings, Rect2(326, 38, 88, 38))
+	var atlas_button := _button("Atlas e viagens")
+	atlas_button.add_theme_font_size_override("font_size", 13)
+	atlas_button.pressed.connect(_open_sheet.bind("Atlas"))
+	_place(home, atlas_button, Rect2(282, 84, 132, 38))
 	var stats := Panel.new()
 	stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stats.add_theme_stylebox_override("panel", _surface(Color("#111b30"), HAIRLINE, 17))
@@ -453,6 +475,8 @@ func _show_overlay(title: String, copy: String, button: String, can_leave := fal
 	controls["Cancelar"].visible = screen == Screen.QUIT
 	controls["Continuar com anúncio"].visible = screen == Screen.OVER and not training and platform != null and not continued
 	controls["Sair do treino"].visible = screen == Screen.PAUSED and training
+	for index in UPGRADES.size():
+		controls[UPGRADES[index]].visible = screen == Screen.UPGRADE and not chosen_upgrades.has(index)
 	action.disabled = false
 	overlay.show()
 	action.grab_focus()
@@ -468,6 +492,8 @@ func _primary_action() -> void:
 		_resume_game()
 	elif screen == Screen.QUIT:
 		_quit_run()
+	elif screen == Screen.UPGRADE:
+		_choose_upgrade(-1)
 	elif training:
 		_begin_training()
 	else:
@@ -479,6 +505,14 @@ func _begin(seed_value: int) -> void:
 	var after_training := training
 	training = false
 	run_seed = seed_value
+	history_written = false
+	run_date = int(Time.get_unix_time_from_system())
+	run_ghost.clear()
+	ghost_replay = []
+	chosen_upgrades.clear()
+	orbit_shield = false
+	flight_tick = 0
+	biome_seen = 0
 	run_serial += 1
 	shown_score = 0
 	run_best = progress.data.best
@@ -510,9 +544,11 @@ func _begin(seed_value: int) -> void:
 	prepared_seed = 0
 	prepared_world = []
 	last_planet = model.current
+	sheet_name = ""
 	screen = Screen.PLAY
 	overlay.hide()
 	sound.start_music()
+	_discover_sector()
 	_update_hud()
 
 
@@ -565,7 +601,7 @@ func _confirm_quit() -> void:
 func _quit_run() -> void:
 	var penalty := mini(progress.data.coins, floori(run_dust * 0.3))
 	progress.credit(-penalty)
-	_finish("Viagem encerrada · −%d poeira" % penalty if penalty else "Viagem encerrada sem perda de poeira.")
+	_finish("Viagem encerrada · −%d poeira" % penalty if penalty else "Viagem encerrada sem perda de poeira.", false, penalty)
 
 
 func _resume_game() -> void:
@@ -597,6 +633,8 @@ func _navigate_back() -> void:
 		_resume_game()
 	elif screen == Screen.OVER:
 		_show_menu()
+	elif screen == Screen.UPGRADE:
+		_choose_upgrade(-1)
 
 
 func _is_landscape() -> bool:
@@ -612,6 +650,7 @@ func _resize() -> void:
 
 
 func _reset_aim() -> void:
+	aim_armed = false
 	active_pointer = NO_POINTER
 	angle = -PI / 2.0
 	charge = 0.35
@@ -636,7 +675,7 @@ func _update_hud() -> void:
 			hud.text = "TREINO  /  %d DE 2 POUSOS" % model.score
 			bank.text = "Simulação sem recompensas"
 		else:
-			hud.text = "SETOR %02d  /  %d %s" % [model.score + 1, model.score, "POUSO" if model.score == 1 else "POUSOS"]
+			hud.text = "%02d  /  %s" % [model.score + 1, Universe.BIOMES[Universe.biome(model.score + 1)]]
 			bank.text = "Poeira %d   ·   Recorde %d" % [progress.data.coins, progress.data.best]
 	_update_hint()
 
@@ -667,8 +706,17 @@ func _update_hint() -> void:
 
 func _aim_hint() -> String:
 	if prediction.impact != null:
-		return "Pouso previsto" if prediction.impact.target else "Colisão prevista"
-	return "Estimando trajetória" if prediction.points.is_empty() else "Trajetória em aberto"
+		if not prediction.impact.target:
+			return "Impacto previsto · " + _hazard_name(prediction.impact.kind)
+		if training:
+			return "Pouso previsto"
+		var target := prediction.impact
+		return "%s · %s · +%d poeira" % [
+			"Perfeito" if prediction.perfect else "Pouso",
+			Model.ROUTES[target.route], _route_reward(target.route, prediction.perfect)]
+	if not aim_armed:
+		return "Arraste para armar o salto"
+	return "Saída do setor prevista" if prediction.escaped else "Fora do alcance da previsão"
 
 
 func _notice(copy: String) -> void:
@@ -698,7 +746,33 @@ func _open_sheet(section: String, feedback := "") -> void:
 				progress.commit()
 			for mission: Dictionary in missions:
 				_mission_card(mission)
+		"Atlas":
+			_sheet_button("Histórico de viagens", _open_sheet.bind("Viagens"))
+			var catalog := Progress.atlas_catalog()
+			sheet_note.text = "%d / %d descobertas" % [progress.data.atlas.size(), catalog.size()]
+			for id: String in catalog:
+				var card := _sheet_card()
+				if progress.data.atlas.has(id):
+					_card_caption(card, catalog[id][0], 17, FONT_COLOR)
+					_card_caption(card, catalog[id][1], 13, MUTED)
+				else:
+					_card_caption(card, "Registro desconhecido", 15, MUTED)
+		"Viagens":
+			_sheet_button("Voltar ao Atlas", _open_sheet.bind("Atlas"))
+			sheet_note.text = "Últimas %d viagens" % Progress.HISTORY_LIMIT
+			if progress.data.history.is_empty():
+				_sheet_heading("Suas viagens concluídas aparecem aqui.")
+			for visit: Dictionary in progress.data.history:
+				var card := _sheet_card()
+				var day := Time.get_date_dict_from_unix_time(visit.date)
+				_card_caption(card, "%02d/%02d/%04d   ·   %d pousos" % [day.day, day.month, day.year, visit.landings], 17, FONT_COLOR)
+				_card_caption(card, "%d perfeitos · combo ×%d · %d poeira" % [visit.perfect, visit.combo, visit.dust], 13, MUTED)
+				if not visit.ghost.is_empty():
+					var replay := _button("Repetir rota com fantasma" if progress.data.showGhost else "Repetir rota")
+					replay.pressed.connect(_replay_visit.bind(visit))
+					card.add_child(replay)
 		"Configurações":
+			_sheet_button("Fantasma · %s" % _toggle_text(progress.data.showGhost), _toggle_effect.bind("showGhost"))
 			_sheet_button("Som ligado" if progress.data.sound else "Som desligado", _toggle_sound)
 			_volume_control()
 			_sheet_button("Movimento reduzido · %s" % _toggle_text(progress.data.reducedMotion),
@@ -1051,6 +1125,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.pressed:
 			_press(event.index, event.position)
 		else:
+			_drag(event.index, event.position)
 			_release(event.index)
 	elif event is InputEventScreenDrag:
 		_drag(event.index, event.position)
@@ -1060,6 +1135,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.pressed:
 			_press(MOUSE, event.position)
 		else:
+			_drag(MOUSE, event.position)
 			_release(MOUSE)
 	elif event is InputEventMouseMotion:
 		if event.device == InputEvent.DEVICE_ID_EMULATION:
@@ -1081,9 +1157,9 @@ func _handle_key(event: InputEventKey) -> void:
 	elif active_pointer == KEYBOARD and event.pressed:
 		match event.keycode:
 			KEY_LEFT:
-				angle -= 0.10
+				angle -= 0.035
 			KEY_RIGHT:
-				angle += 0.10
+				angle += 0.035
 			KEY_UP:
 				charge = minf(1.0, charge + 0.05)
 			KEY_DOWN:
@@ -1095,6 +1171,7 @@ func _press(pointer: int, point: Vector2) -> void:
 		return
 	if active_pointer == NO_POINTER and model.mode == Mode.ORBIT:
 		active_pointer = pointer
+		aim_armed = pointer == KEYBOARD
 		aim_start = point
 		angle = -PI / 2.0
 		charge = 0.25
@@ -1106,9 +1183,16 @@ func _press(pointer: int, point: Vector2) -> void:
 func _drag(pointer: int, point: Vector2) -> void:
 	if pointer == active_pointer:
 		var direction := point - aim_start
-		if direction.length_squared() > 49.0:
+		var distance := direction.length()
+		aim_armed = distance >= AIM_DEADZONE
+		if aim_armed:
 			angle = direction.angle()
-		charge = clampf(direction.length() / minf(190.0, SIZE.x * 0.42), 0.2, 1.0)
+			charge = lerpf(0.2, 1.0, clampf((distance - AIM_DEADZONE) / 174.0, 0.0, 1.0))
+		else:
+			prediction.points.clear()
+			prediction.impact = null
+			charge = 0.0
+			preview_remaining = 0.0
 
 
 func _cancel(pointer: int) -> void:
@@ -1119,7 +1203,14 @@ func _cancel(pointer: int) -> void:
 func _release(pointer: int) -> void:
 	if pointer != active_pointer:
 		return
+	if not aim_armed:
+		_reset_aim()
+		_update_hint()
+		return
 	active_pointer = NO_POINTER
+	flight_tick = 0
+	if not training and model.score == 0:
+		run_ghost = [[model.ship.position.x, model.ship.position.y]]
 	var boosted: bool = not training and progress.data.boosters > 0
 	if boosted:
 		progress.data.boosters -= 1
@@ -1155,7 +1246,7 @@ func _process(delta: float) -> void:
 	message_left = maxf(0.0, message_left - delta)
 	_adjust_quality(delta)
 	sound.score = model.score
-	if model.mode == Mode.ORBIT:
+	if model.mode == Mode.ORBIT and aiming and aim_armed:
 		preview_remaining -= delta
 		if preview_remaining <= 1e-9:
 			model.predict(angle, charge, prediction, not training and progress.data.boosters > 0)
@@ -1242,6 +1333,12 @@ func _load_atlas() -> bool:
 
 
 func _after_step() -> void:
+	if screen != Screen.PLAY:
+		return
+	if not training and model.score == 0 and model.mode == Mode.FLIGHT:
+		flight_tick += 1
+		if flight_tick % GHOST_STRIDE == 0 and run_ghost.size() < Progress.GHOST_LIMIT:
+			run_ghost.append([model.ship.position.x, model.ship.position.y])
 	if race_left > 0.0:
 		race_left = maxf(0.0, race_left - Model.STEP)
 		if race_left == 0.0:
@@ -1260,18 +1357,28 @@ func _after_step() -> void:
 		trail.clear()
 		_reset_aim()
 		_landing_feedback()
+		var event_hint := _discover_sector()
 		_register_landing()
+		if not event_hint.is_empty():
+			_notice(event_hint)
+		if model.score % 5 == 0 and chosen_upgrades.size() < UPGRADES.size():
+			screen = Screen.UPGRADE
+			_show_overlay("Melhoria de viagem", "Escolha um efeito para esta viagem.", "Seguir sem melhoria")
 		_update_hud()
-	elif not training and model.mode == Mode.LOST and progress.data.shields > 0:
-		progress.data.shields -= 1
-		progress.commit()
+	elif not training and model.mode == Mode.LOST and (orbit_shield or progress.data.shields > 0):
+		var temporary := orbit_shield
+		if temporary:
+			orbit_shield = false
+		else:
+			progress.data.shields -= 1
+			progress.commit()
 		shield_used = true
 		model.recover_to_orbit()
 		_reset_aim()
 		trail.clear()
 		_burst(model.ship.position)
 		sound.ping(820, 0.12, "sine")
-		_notice("Escudo de emergência ativado")
+		_notice("Escudo orbital ativado" if temporary else "Escudo de emergência ativado")
 	elif model.mode == Mode.FLIGHT:
 		wake_skip = (wake_skip + 1) % 2
 		if wake_skip == 0:
@@ -1298,6 +1405,9 @@ func _collect(kind: Model.Kind) -> void:
 		Kind.PHASE:
 			copy = "Fase quântica · atravesse uma ameaça"
 		Kind.CACHE:
+			for entity in model.entities:
+				if entity.kind == Kind.CACHE and entity.used and entity.discovery == "crystals":
+					progress.discover("crystals")
 			reward = 35
 			copy = "Reserva estelar · +35"
 	if kind != Kind.DUST:
@@ -1319,7 +1429,8 @@ func _reward(amount: int) -> void:
 
 func _register_landing() -> void:
 	progress.data.best = maxi(progress.data.best, model.score)
-	_reward(model.landing_reward)
+	progress.discover("planet-%d" % model.current.terrain)
+	_reward(model.landing_reward * (model.current.route + 1))
 	progress.record("reach", model.score)
 	progress.record("land", 1)
 	if model.streak > 0:
@@ -1327,6 +1438,8 @@ func _register_landing() -> void:
 	if not shield_used:
 		progress.record("noShield", model.score)
 	var landing := _landing_label()
+	if model.current.route > 0:
+		landing += " · ×%d poeira" % (model.current.route + 1)
 	if race_left > 0.0 and model.score >= race_target:
 		race_left = 0.0
 		_reward(race_reward)
@@ -1406,11 +1519,21 @@ func _record_label() -> String:
 	return "Seu recorde: %d" % run_best
 
 
-func _finish(copy: String, defeated := false) -> void:
+func _finish(copy: String, defeated := false, forfeited := 0) -> void:
 	race_left = 0.0
 	active_pointer = NO_POINTER
 	screen = Screen.OVER
-	progress.data.runs = mini(Progress.LIMIT, progress.data.runs + 1)
+	var visit := {"seed": run_seed, "date": run_date, "landings": model.score,
+		"perfect": model.perfect_landings, "combo": model.best_streak, "dust": maxi(0, run_dust - forfeited),
+		"ghost": run_ghost.duplicate(true) if model.score > 0 and run_ghost.size() >= 2 else []}
+	if history_written:
+		progress.data.history[0] = visit
+	else:
+		progress.data.runs = mini(Progress.LIMIT, progress.data.runs + 1)
+		progress.data.history.push_front(visit)
+		if progress.data.history.size() > Progress.HISTORY_LIMIT:
+			progress.data.history.pop_back()
+		history_written = true
 	progress.commit()
 	sound.stop_music()
 	_update_hud()
@@ -1453,14 +1576,11 @@ func _draw() -> void:
 		var margin := entity.radius * 2.0 + 12.0
 		if point.y >= -margin and point.y <= SIZE.y + margin and point.x >= -margin and point.x <= SIZE.x + margin:
 			_draw_entity(entity, point)
-	if model.mode == Mode.ORBIT:
-		var color := Color("#aab4dc") if prediction.impact == null else (Color("#7af1cb") if prediction.impact.target else Color("#ff7897"))
-		var skip := 5 if active_pointer != NO_POINTER else 9
-		for index in range(0, prediction.points.size(), skip):
-			_draw_sprite(prediction.points[index] - camera, 1.7, PARTICLE_CELL, color)
-		if active_pointer != NO_POINTER and not prediction.points.is_empty():
-			_draw_aim_marker(prediction.points[-1] - camera, color)
+	if model.mode == Mode.ORBIT and aim_armed:
+		_draw_trajectory(camera)
 	elif model.mode == Mode.FLIGHT:
+		if not training and model.score == 0 and ghost_replay.size() >= 2:
+			_draw_ghost(camera)
 		var trail_tint := progress.selected_color(true)
 		for index in trail.size():
 			var strength := float(index + 1) / trail.size()
@@ -1478,15 +1598,49 @@ func _draw() -> void:
 		_draw_ship(ship_position, direction)
 
 
-func _draw_aim_marker(at: Vector2, color: Color) -> void:
-	if prediction.impact == null:
-		draw_circle(at, 4.0, color, false, 1.5, true)
-	elif prediction.impact.target:
-		draw_circle(at, 8.0, color, false, 1.5, true)
-		draw_polyline(PackedVector2Array([at + Vector2(-4, 0), at + Vector2(-1, 3), at + Vector2(4, -3)]), color, 1.8, true)
+func _draw_trajectory(camera: Vector2) -> void:
+	if prediction.points.is_empty():
+		return
+	var origin := model.ship.position - camera
+	var path := PackedVector2Array([origin])
+	for index in range(3, prediction.points.size() - 1, 4):
+		path.append(prediction.points[index] - camera)
+	path.append(prediction.points[-1] - camera)
+	var color := Color("#c5d3f8")
+	if prediction.impact != null:
+		color = MINT if prediction.impact.target else Color("#ff9f85")
+	elif prediction.escaped:
+		color = Color("#ffcb86")
+	draw_polyline(path, Color("#070b20"), 6.0, true)
+	draw_polyline(path, Color(color, 0.91), 2.4, true)
+	for index in range(2, path.size() - 1, 4):
+		draw_circle(path[index], 2.9, color, true, -1, true)
+	var radius := 20.0
+	draw_arc(origin, radius, 0, TAU, 28, Color("#536583"), 2.0, true)
+	draw_arc(origin, radius, -PI / 2.0, -PI / 2.0 + TAU * charge, 28, MINT, 2.5, true)
+	var endpoint := path[-1]
+	if prediction.impact != null and prediction.impact.target:
+		draw_arc(prediction.impact_center - camera, prediction.impact.radius + 7, 0, TAU, 40, color, 2.8, true)
+		_symbol(endpoint, "landing", color, 9.0)
+	elif prediction.impact != null or prediction.escaped:
+		_symbol(endpoint, "warning", color, 9.0)
 	else:
-		draw_line(at + Vector2(-5, -5), at + Vector2(5, 5), color, 2.1, true)
-		draw_line(at + Vector2(5, -5), at + Vector2(-5, 5), color, 2.1, true)
+		draw_circle(endpoint, 5, color, false, 2.0, true)
+
+
+func _draw_ghost(camera: Vector2) -> void:
+	var sample := float(flight_tick) / GHOST_STRIDE
+	var index := floori(sample)
+	if index >= ghost_replay.size() - 1:
+		return
+	var first := Vector2(ghost_replay[index][0], ghost_replay[index][1])
+	var next := Vector2(ghost_replay[index + 1][0], ghost_replay[index + 1][1])
+	var at := first.lerp(next, sample - index) - camera
+	var direction := first.angle_to_point(next)
+	var ghost := PackedVector2Array([Vector2(10, 0), Vector2(-7, 6), Vector2(-4, 0), Vector2(-7, -6), Vector2(10, 0)])
+	for point in ghost.size():
+		ghost[point] = at + ghost[point].rotated(direction)
+	draw_polyline(ghost, Color("#85c3ffb8"), 1.7, true)
 
 
 func _draw_landing_ring(at: Vector2) -> void:
@@ -1503,8 +1657,11 @@ func _draw_landing_ring(at: Vector2) -> void:
 
 
 func _draw_sky(camera: float) -> void:
-	draw_rect(Rect2(Vector2.ZERO, SIZE), Color("#070b20"))
-	_draw_glow(Vector2(30, 130), 310, Color("#241a62"))
+	var region := biome_seen if screen != Screen.MENU and not training else 0
+	var skies := [Color("#070b20"), Color("#12091e"), Color("#170b15")]
+	var clouds := [Color("#26316c"), Color("#5d226e"), Color("#6c273a")]
+	draw_rect(Rect2(Vector2.ZERO, SIZE), skies[region])
+	_draw_glow(Vector2(30, 130), 310, clouds[region])
 	_draw_glow(Vector2(419, 535), 285, Color("#113047"))
 	for index in (mini(2, star_tiles.size()) if quality == "eco" else star_tiles.size()):
 		var offset := fposmod(-camera * (0.09 + index * 0.05), SIZE.y)
@@ -1524,9 +1681,9 @@ func _draw_home_system() -> void:
 		if index <= 48:
 			foreground.append(position)
 	draw_polyline(orbit, Color("#414b82"), 1.3, true)
-	_draw_planet(Vector2(106, 273), 23.0, Color("#43b9e3"), true)
-	_draw_planet(Vector2(363, 230), 16.0, Color("#ffb36b"), false)
-	_draw_planet(center, 73.0, Color("#7864e8"), false)
+	_draw_planet(Vector2(106, 273), 23.0, Color("#43b9e3"), true, 3)
+	_draw_planet(Vector2(363, 230), 16.0, Color("#ffb36b"), false, 2)
+	_draw_planet(center, 73.0, Color("#7864e8"), false, 1)
 	draw_polyline(foreground, Color("#9b8de1"), 1.6, true)
 	var curve := Curve2D.new()
 	curve.add_point(Vector2(83, 412), Vector2.ZERO, Vector2(48, 5))
@@ -1543,11 +1700,76 @@ func _draw_glow(at: Vector2, radius: float, tint: Color) -> void:
 	draw_texture_rect(glow, Rect2(at - extent, extent * 2.0), false, tint)
 
 
-func _draw_planet(at: Vector2, radius: float, tint: Color, target: bool) -> void:
+func _draw_planet(at: Vector2, radius: float, tint: Color, target: bool, terrain := 0) -> void:
 	_draw_glow(at, radius * 1.9, Color(tint, 0.37))
 	_draw_sprite(at, radius, PLANET_CELL, tint)
+	match terrain:
+		0:
+			draw_colored_polygon(_shape(at, radius, [Vector2(-.68,-.2), Vector2(-.43,-.52), Vector2(.03,-.47),
+				Vector2(.17,-.13), Vector2(-.15,-.04), Vector2(-.28,.32), Vector2(-.52,.23)]), Color("#98e8c579"))
+			draw_circle(at + Vector2(.38,.28) * radius, radius * .19, Color("#98e8c579"), true, -1, true)
+		1:
+			for latitude in [-0.61, -0.32, 0.02, 0.36, 0.60]:
+				var width := sqrt(1.0 - latitude * latitude) * 0.87
+				var band := _shape(at, radius, [Vector2(-width, latitude - .08), Vector2(-width * .2, latitude + .03),
+					Vector2(width * .42, latitude + .06), Vector2(width, latitude - .03)])
+				draw_polyline(band, Color(tint.lightened(.44), .55), maxf(2, radius * .09), true)
+		2:
+			for offset in [Vector2(-.32,-.32), Vector2(.4,-.14), Vector2(.12,.44)]:
+				draw_circle(at + offset * radius, radius * .19, Color(tint.darkened(.63), .61), true, -1, true)
+				draw_arc(at + offset * radius, radius * .19, .1, 2.7, 12, Color(tint.lightened(.55), .57), 1.1, true)
+		3:
+			var cracks := _shape(at, radius, [Vector2(-.71,-.38), Vector2(-.15,-.2), Vector2(-.27,.06),
+				Vector2(.11,.19), Vector2(.4,.61)])
+			draw_polyline(cracks, Color("#e0f8ffd0"), 1.8, true)
+			draw_polyline(_shape(at, radius, [Vector2(-.27,.06), Vector2(.17,-.13), Vector2(.63,-.36)]), Color("#e0f8ffad"), 1.2, true)
+		4:
+			var ring := PackedVector2Array()
+			for index in range(33):
+				var phase := TAU * index / 32.0
+				ring.append(at + Vector2(cos(phase) * 1.45, sin(phase) * .27).rotated(-.36) * radius)
+			draw_polyline(ring, Color(tint.lightened(.6), .72), 2.2, true)
 	if target:
-		draw_arc(at, radius + 6, 0.24, TAU - 0.24, 38, Color(tint, 0.55), 1.2, true)
+		draw_arc(at, radius + 6, 0.24, TAU - 0.24, 38, Color(tint, 0.52), 1.2, true)
+
+
+static func _shape(at: Vector2, radius: float, points: Array) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point: Vector2 in points:
+		result.append(at + point * radius)
+	return result
+
+
+func _symbol(at: Vector2, type: String, color: Color, radius: float) -> void:
+	draw_circle(at, radius + 3, Color("#111524"), true, -1, true)
+	match type:
+		"landing":
+			draw_circle(at, radius, color, false, 1.5, true)
+			draw_polyline(_shape(at, radius, [Vector2(-.56,0), Vector2(-.14,.37), Vector2(.58,-.40)]), color, 2.0, true)
+		"mine", "warning":
+			draw_polyline(_shape(at, radius, [Vector2(0,-1), Vector2(.97,.72), Vector2(-.97,.72), Vector2(0,-1)]), color, 2.0, true)
+			draw_line(at + Vector2(0,-radius * .44), at + Vector2(0,radius * .10), color, 2.0, true)
+			draw_circle(at + Vector2(0,radius * .43), 1.1, color, true, -1, true)
+		"hole":
+			draw_arc(at, radius * .85, -.8, 4.6, 22, color, 2.3, true)
+			draw_arc(at, radius * .47, 1.0, 5.4, 16, color, 1.4, true)
+		"pulse":
+			draw_polyline(_shape(at, radius, [Vector2(-1,.08), Vector2(-.45,.08), Vector2(-.09,-.78),
+				Vector2(.27,.71), Vector2(.57,.08), Vector2(1,.08)]), color, 1.9, true)
+		"rock":
+			draw_polyline(_shape(at, radius, [Vector2(-.9,-.17), Vector2(-.48,-.87), Vector2(.32,-.9), Vector2(.92,-.18),
+				Vector2(.57,.82), Vector2(-.39,.69), Vector2(-.9,-.17)]), color, 2.0, true)
+			draw_circle(at + Vector2(.19,-.25) * radius, radius * .19, color, true, -1, true)
+		"wind", "cloud", "rift":
+			var glyph: String = {"wind": "»", "cloud": "≈", "rift": "↻"}[type]
+			_center_copy(at + Vector2(0, 5), glyph, color, 18)
+
+
+func _center_copy(at: Vector2, copy: String, tint: Color, font_size: int) -> void:
+	var width := display_bold.get_string_size(copy, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var start := at - Vector2(width / 2.0, 0)
+	draw_string_outline(display_bold, start, copy, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 5, Color("#101220"))
+	draw_string(display_bold, start, copy, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, tint)
 
 
 func _draw_sprite(at: Vector2, radius: float, region: Rect2, tint: Color) -> void:
@@ -1563,7 +1785,9 @@ func _draw_entity(entity: Model.Entity, at: Vector2) -> void:
 		return
 	match entity.kind:
 		Kind.PLANET:
-			_draw_planet(at, entity.radius, entity.tint, entity.target)
+			_draw_planet(at, entity.radius, entity.tint, entity.target, entity.terrain)
+			if entity.target and not training:
+				_center_copy(at + Vector2(0, entity.radius + 22), "%s ×%d" % [Model.ROUTES[entity.route], entity.route + 1], FONT_COLOR, 12)
 		Kind.BOOST:
 			_draw_glow(at, 31.0, Color("#a466285c"))
 			draw_arc(at, entity.radius, 0.0, TAU, 24, Color("#ffd880"), 2.0, true)
@@ -1575,12 +1799,18 @@ func _draw_entity(entity: Model.Entity, at: Vector2) -> void:
 				tint = Color("#c894ff")
 			_draw_glow(at, entity.radius * 2.1, Color(tint, 0.6))
 			_draw_sprite(at, entity.radius * 0.72, CRYSTAL_CELL, tint)
+			if entity.discovery == "crystals":
+				_draw_sprite(at + Vector2(-11, 4), 5, CRYSTAL_CELL, tint)
+				_draw_sprite(at + Vector2(11, 4), 5, CRYSTAL_CELL, tint)
+				_center_copy(at + Vector2(0, 24), "+35", tint, 12)
 		Kind.NEBULA, Kind.WIND, Kind.RIFT:
 			_draw_glow(at, entity.radius, Color("#7845c6b0"))
-			draw_arc(at, entity.radius, 0.0, TAU, 24, Color("#aa76da"), 1.0, true)
+			draw_arc(at, entity.radius, 0.0, TAU, 32, Color("#bc9df0"), 1.3, true)
+			var field_icon: String = {Kind.NEBULA: "cloud", Kind.WIND: "wind", Kind.RIFT: "rift"}[entity.kind]
+			_symbol(at, field_icon, Color("#dfcbff"), 10.0)
 		_:
-			draw_circle(at, entity.radius, Color("#201326"), true, -1, true)
-			draw_arc(at, entity.radius, 0.0, TAU, 24, Color("#f481ad"), 2.0, true)
+			var hazard_icon: String = {Kind.BLACK_HOLE: "hole", Kind.PULSAR: "pulse", Kind.ASTEROID: "rock", Kind.MINE: "mine"}[entity.kind]
+			_symbol(at, hazard_icon, Color("#ffad91"), maxf(10, entity.radius))
 
 
 func _draw_ship(at: Vector2, direction: float) -> void:
@@ -1597,3 +1827,47 @@ func _draw_ship(at: Vector2, direction: float) -> void:
 	if model.phase_charges > 0:
 		draw_arc(at, 15.0, 0.0, TAU, 28, Color("#d9adff"), 1.6, true)
 	draw_circle(at + Vector2.from_angle(direction) * 2.0, 2.7, Color("#251f53"), true, -1, true)
+
+
+func _route_reward(route: int, perfect: bool) -> int:
+	var combo_bonus := mini(12, (model.streak + 1) * 2) if perfect else 0
+	return (3 + combo_bonus) * (route + 1)
+
+
+func _discover_sector() -> String:
+	biome_seen = Universe.biome(model.score + 1)
+	progress.discover("biome-%d" % biome_seen)
+	for entity in model.entities:
+		if entity.discovery == "meteors":
+			progress.discover("meteors")
+			return "Chuva de meteoros · rochas em movimento"
+		if entity.discovery == "crystals":
+			return "Campo de cristais · colete a reserva dourada"
+	return ""
+
+
+func _choose_upgrade(index: int) -> void:
+	if screen != Screen.UPGRADE:
+		return
+	if index >= 0 and not chosen_upgrades.has(index):
+		chosen_upgrades.append(index)
+		match index:
+			0: orbit_shield = true
+			1: model.expanded_preview = true
+			2: model.stabilized = true
+		_notice(UPGRADES[index].get_slice(" · ", 0) + " equipado")
+	_resume_game()
+
+
+func _replay_visit(visit: Dictionary) -> void:
+	_begin(visit.seed)
+	ghost_replay = visit.ghost if progress.data.showGhost else []
+
+
+static func _hazard_name(kind: Model.Kind) -> String:
+	match kind:
+		Kind.BLACK_HOLE: return "buraco negro"
+		Kind.PULSAR: return "pulsar"
+		Kind.ASTEROID: return "asteroide"
+		Kind.MINE: return "mina"
+		_: return "planeta de saída"

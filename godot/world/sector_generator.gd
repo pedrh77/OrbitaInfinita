@@ -2,38 +2,55 @@ extends RefCounted
 
 const Model := preload("res://core/flight_model.gd")
 const Kind := Model.Kind
-const PALETTE := [Color("#7c5cff"), Color("#28c8d6"), Color("#ff6b9d"), Color("#ff9b54"), Color("#62d391"), Color("#c777ff")]
+const BIOMES := ["Zona Azul", "Nebulosa Violeta", "Cinturão Carmesim"]
+const TERRAINS := ["Oceânico", "Gasoso", "Rochoso", "Gelado", "Anelado"]
+const PALETTES := [
+	[Color("#56bef4"), Color("#7adec6"), Color("#b4ceff")],
+	[Color("#aa8eff"), Color("#ec9de5"), Color("#8da9ff")],
+	[Color("#ef997a"), Color("#fabb6e"), Color("#d5839e")],
+]
+const EVENTS := {"crystals": "Campo de cristais", "meteors": "Chuva de meteoros"}
+
+
+static func biome(level: int) -> int:
+	return floori(float(level - 1) / 4.0) % BIOMES.size()
 
 
 static func generate(run_seed: int, level: int, origin: Model.Entity, world_time: float, acquire: Callable = Callable()) -> Array[Model.Entity]:
 	var random := RandomNumberGenerator.new()
 	random.seed = (run_seed ^ (level * 1664525)) & 0xffffffff
 	var entities: Array[Model.Entity] = [origin]
-	var width := Model.FIELD_SIZE.x
-	var height := Model.FIELD_SIZE.y
-	var gap := minf(height * 0.37, 205.0 + level * 2.4)
-	var reach := minf(width * 0.44, maxf(150.0, height * 0.72))
-	var margin := minf(58.0, maxf(34.0, width * 0.12))
-	var nearest := Vector2(maxf(margin, origin.center.x - reach), origin.center.y - gap * 1.62)
-	var farthest := Vector2(minf(width - margin, origin.center.x + reach), origin.center.y - gap * 0.56)
-	var safe_target: Model.Entity
-	for index in (4 if level >= 5 else 3):
-		var radius := maxf(20.0, 32.0 - level * 0.22 + random.randf() * 9.0)
-		var moves := index % 2 == level % 2
-		var orbit := random.randf_range(18.0, 38.0) if moves else 0.0
-		var center := _pick_position(random, entities, radius + orbit, nearest, farthest, 34.0)
+	var region := biome(level)
+	var gap := random.randf_range(190.0, 238.0)
+	var side := 1.0 if origin.center.x < Model.FIELD_SIZE.x * 0.5 else -1.0
+	var inward := absf(origin.center.x - Model.FIELD_SIZE.x * 0.5) > 76.0
+	var offsets := [Vector2(random.randf_range(-12, 12), -gap),
+		Vector2(side * (100.0 if inward else 129.0), -gap * (random.randf_range(0.98, 1.10) if inward else random.randf_range(0.64, 0.76))),
+		Vector2(side * (211.0 if inward else -129.0), -gap * (0.66 if inward else 1.22))]
+	for route in offsets.size():
+		var center: Vector2 = origin.center + offsets[route]
+		center.x = clampf(center.x, 37.0, Model.FIELD_SIZE.x - 37.0)
+		var radius: float = [random.randf_range(35.0, 41.0), random.randf_range(25.0, 29.0), random.randf_range(16.0, 20.0)][route]
 		var planet := _entity(center, radius, Kind.PLANET, acquire)
 		planet.target = true
-		planet.tint = PALETTE[(level + index * 2) % PALETTE.size()]
-		if moves:
-			planet.orbit_radius = orbit
-			var speed := random.randf_range(0.42, 0.70)
-			planet.orbit_speed = speed if random.randf() >= 0.5 else -speed
-			planet.orbit_angle = random.randf_range(0.0, TAU) - planet.orbit_speed * world_time
-		elif safe_target == null:
-			safe_target = planet
+		planet.route = route
+		planet.terrain = random.randi_range(0, TERRAINS.size() - 1)
+		planet.tint = PALETTES[region][route]
 		entities.append(planet)
-	_add_phenomena(random, entities, origin, safe_target, gap, level, acquire)
+	_add_phenomena(random, entities, origin, entities[1], gap, level, acquire)
+	if level % 8 == 3:
+		var cache: Model.Entity = entities.back()
+		if cache.kind == Kind.CACHE:
+			cache.discovery = "crystals"
+	elif level % 12 == 10:
+		for index in 2:
+			var center := origin.center + Vector2(side * (88.0 + index * 48.0), -22.0 - index * 14.0)
+			var meteor := _entity(center, 11.0, Kind.ASTEROID, acquire)
+			meteor.discovery = "meteors"
+			meteor.orbit_radius = 13.0
+			meteor.orbit_speed = 1.1 + index * 0.23
+			meteor.orbit_angle = index * PI - meteor.orbit_speed * world_time
+			entities.append(meteor)
 	return entities
 
 
@@ -55,7 +72,11 @@ static func _add_phenomena(random: RandomNumberGenerator, entities: Array[Model.
 		var radius := 17.0 if power == Kind.BOOST else (12.0 if power == Kind.CACHE else 10.0)
 		var center := _pick_position(random, entities, radius, zone_min, zone_max, 24.0)
 		entities.append(_entity(center, radius, power, acquire))
-	if level < 3:
+	if level % 8 == 3:
+		var center := _pick_position(random, entities, 14.0, zone_min, zone_max, 20.0)
+		entities.append(_entity(center, 14.0, Kind.CACHE, acquire))
+		return
+	if level < 3 or level % 12 == 10:
 		return
 	var threats: Array[Model.Kind] = [Kind.BLACK_HOLE]
 	var unlocks: Array[Model.Kind] = [Kind.ASTEROID, Kind.NEBULA, Kind.MINE, Kind.PULSAR, Kind.WIND, Kind.RIFT]
@@ -72,8 +93,13 @@ static func _add_phenomena(random: RandomNumberGenerator, entities: Array[Model.
 		var kind := threats[index % threats.size()]
 		var radius := _threat_radius(random, kind)
 		var position := _pick_position(random, entities, radius, zone_min, zone_max, 26.0)
-		var route := Geometry2D.get_closest_point_to_segment(position, origin.center, safe_target.center)
-		if position.distance_to(origin.center) <= origin.radius + radius + 92.0 or position.distance_to(route) <= radius + 30.0:
+		if index == 0 and biome(level) == 1:
+			kind = Kind.NEBULA
+			radius = 40.0
+		elif index == 0 and biome(level) == 2:
+			kind = Kind.ASTEROID
+			radius = 12.0
+		if position.distance_to(origin.center) <= origin.radius + radius + 60.0 or not _clears_routes(position, radius, entities, origin, safe_target):
 			continue
 		var entity := _entity(position, radius, kind, acquire)
 		entity.direction = 1.0 if random.randf() >= 0.5 else -1.0
@@ -116,3 +142,13 @@ static func _pick_position(random: RandomNumberGenerator, occupied: Array[Model.
 			best = point
 			best_clearance = clearance
 	return best
+
+
+static func _clears_routes(point: Vector2, radius: float, entities: Array[Model.Entity], origin: Model.Entity, safe: Model.Entity) -> bool:
+	var launch := origin.center - Vector2(0, origin.radius + 19.0)
+	for entity in entities:
+		if entity.target:
+			var clearance := radius + (46.0 if entity == safe else 27.0)
+			if point.distance_to(Geometry2D.get_closest_point_to_segment(point, launch, entity.center)) < clearance:
+				return false
+	return true

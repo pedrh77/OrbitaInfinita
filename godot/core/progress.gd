@@ -1,5 +1,9 @@
 extends RefCounted
 
+const Universe := preload("res://world/sector_generator.gd")
+const HISTORY_LIMIT := 20
+const GHOST_LIMIT := 124
+
 const SHIPS := [
 	["cometa", "Cometa", "#f7f8ff", 0], ["solar", "Solar", "#ffcf5c", 120],
 	["nebula", "Nebulosa", "#ff6bce", 280], ["ion", "Íon", "#6ee7ff", 520],
@@ -38,6 +42,7 @@ static func defaults() -> Dictionary:
 		"sound": true, "missionDay": "", "missionIds": [], "missionProgress": {}, "missionClaimed": [],
 		"choice": "auto", "cap30": false,
 		"volume": 100, "reducedMotion": false, "lightEffects": true, "haptics": false,
+		"atlas": [], "history": [], "showGhost": true,
 	}
 
 
@@ -138,6 +143,21 @@ static func normalize(raw: Dictionary) -> Dictionary:
 	clean.reducedMotion = raw.get("reducedMotion") == true
 	clean.lightEffects = raw.get("lightEffects") != false
 	clean.haptics = raw.get("haptics") == true
+	clean.showGhost = raw.get("showGhost") != false
+	var known: Variant = raw.get("atlas")
+	if known is Array:
+		for id: String in atlas_catalog():
+			if known.has(id):
+				clean.atlas.append(id)
+	var visits: Variant = raw.get("history")
+	if visits is Array:
+		for row: Variant in visits.slice(0, HISTORY_LIMIT):
+			if row is Dictionary and _amount(row.get("seed")) > 0:
+				var visit := {}
+				for key in ["seed", "date", "landings", "perfect", "combo", "dust"]:
+					visit[key] = _amount(row.get(key))
+				visit.ghost = _ghost(row.get("ghost"))
+				clean.history.append(visit)
 	var quality: Variant = raw.get("choice")
 	if quality in ["auto", "eco", "balanced", "high"]:
 		clean.choice = quality
@@ -162,6 +182,39 @@ static func normalize(raw: Dictionary) -> Dictionary:
 				if claimed is Array and claimed.has(id):
 					clean.missionClaimed.append(id)
 	return clean
+
+
+static func _ghost(raw: Variant) -> Array:
+	if not raw is Array or raw.size() > GHOST_LIMIT:
+		return []
+	var points := []
+	for point: Variant in raw:
+		if not point is Array or point.size() != 2:
+			return []
+		for coordinate: Variant in point:
+			if not (coordinate is float or coordinate is int) or not is_finite(float(coordinate)) or absf(float(coordinate)) > 2048:
+				return []
+		points.append(point)
+	return points if points.size() >= 2 else []
+
+
+static func atlas_catalog() -> Dictionary:
+	var catalog := {}
+	var biome_notes := ["Planetas de órbita estável.", "Nuvens reduzem a velocidade.", "Rochas dificultam as rotas."]
+	var planet_notes := ["Mares e ilhas.", "Faixas de nuvens.", "Superfície marcada por crateras.",
+		"Crosta clara com fraturas.", "Disco de poeira em torno do planeta."]
+	for index in Universe.BIOMES.size():
+		catalog["biome-%d" % index] = [Universe.BIOMES[index], biome_notes[index]]
+	for index in Universe.TERRAINS.size():
+		catalog["planet-%d" % index] = [Universe.TERRAINS[index], planet_notes[index]]
+	catalog["crystals"] = [Universe.EVENTS.crystals, "Atravesse o campo para coletar 35 de poeira."]
+	catalog["meteors"] = [Universe.EVENTS.meteors, "Meteoros em movimento. O símbolo marca a posição de cada rocha."]
+	return catalog
+
+
+func discover(id: String) -> void:
+	if not data.atlas.has(id):
+		data.atlas.append(id)
 
 
 static func describe(id: Variant) -> Dictionary:

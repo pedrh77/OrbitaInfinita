@@ -9,6 +9,7 @@ const FIELD_SIZE := Vector2(440, 720)
 enum Kind { PLANET, BLACK_HOLE, PULSAR, ASTEROID, MINE, NEBULA, WIND, RIFT, BOOST, DUST, SHIELD, PHASE, CACHE }
 enum Mode { ORBIT, FLIGHT, LOST }
 enum Loss { NONE, IMPACT, MINE, OUT_OF_BOUNDS }
+const ROUTES := ["Segura", "Desafiadora", "Arriscada"]
 
 signal collected(kind: Kind)
 signal phase_consumed
@@ -35,6 +36,9 @@ class Entity:
 	var direction := 1.0
 	var tint := Color("#8071fa")
 	var used := false
+	var route := 0
+	var terrain := 0
+	var discovery := ""
 
 	func _init(at: Vector2, size: float, type := Kind.PLANET) -> void:
 		reset(at, size, type)
@@ -51,6 +55,9 @@ class Entity:
 		direction = 1.0
 		tint = Color("#8071fa")
 		used = false
+		route = 0
+		terrain = 0
+		discovery = ""
 
 	func position_at(seconds: float) -> Vector2:
 		if orbit_radius == 0.0:
@@ -61,6 +68,9 @@ class Entity:
 class Prediction:
 	var points := PackedVector2Array()
 	var impact: Entity
+	var impact_center := Vector2.ZERO
+	var escaped := false
+	var perfect := false
 
 
 var ship := Body.new(Vector2.ZERO)
@@ -76,6 +86,8 @@ var landing_reward := 0
 var loss := Loss.NONE
 var impact_kind: int = -1
 var phase_charges := 0
+var expanded_preview := false
+var stabilized := false
 var elapsed := 0.0
 var world_time := 0.0
 var previous_world_time := 0.0
@@ -96,6 +108,8 @@ func reset(start: Entity) -> void:
 	landing_reward = 0
 	_clear_loss()
 	phase_charges = 0
+	expanded_preview = false
+	stabilized = false
 	elapsed = 0.0
 	world_time = 0.0
 	previous_world_time = 0.0
@@ -160,8 +174,7 @@ func step(aiming: bool) -> void:
 			_lose(Loss.IMPACT, impact.kind)
 		return
 	_check_pickups()
-	var screen_y := ship.position.y - camera_y
-	if mode != Mode.LOST and (screen_y > FIELD_SIZE.y + 90 or screen_y < -160 or ship.position.x < -120 or ship.position.x > FIELD_SIZE.x + 120):
+	if mode != Mode.LOST and _outside(ship.position, camera_y):
 		_lose(Loss.OUT_OF_BOUNDS)
 
 
@@ -210,7 +223,7 @@ func recover_to_orbit() -> void:
 
 
 func _land(planet: Entity) -> void:
-	streak = streak + 1 if ship.velocity.length() < 480.0 else 0
+	streak = streak + 1 if _is_perfect(ship.velocity) else 0
 	if streak > 0:
 		perfect_landings += 1
 		best_streak = maxi(best_streak, streak)
@@ -223,6 +236,15 @@ func _land(planet: Entity) -> void:
 	mode = Mode.ORBIT
 	camera_target = current.center.y - FIELD_SIZE.y * 0.66
 	_park_at_current()
+
+
+func _is_perfect(velocity: Vector2) -> bool:
+	return velocity.length_squared() < (535.0 if stabilized else 480.0) ** 2
+
+
+static func _outside(point: Vector2, camera: float) -> bool:
+	var y := point.y - camera
+	return y > FIELD_SIZE.y + 90 or y < -160 or point.x < -120 or point.x > FIELD_SIZE.x + 120
 
 
 func _park_at_current() -> void:
@@ -243,15 +265,22 @@ func _trace(probe: Body, result: Prediction) -> void:
 	var boosts: Array[Entity] = []
 	var exclusions: Array[Entity] = []
 	var phases := phase_charges
+	var preview_camera := camera_y
 	result.impact = null
+	result.escaped = false
+	result.perfect = false
 	result.points.clear()
-	for index in PREVIEW_STEPS:
+	for index in (PREVIEW_STEPS + 64 if expanded_preview else PREVIEW_STEPS):
 		var time := world_time + (index + 1) * STEP
+		var camera_delta := camera_target - preview_camera
+		preview_camera = camera_target if absf(camera_delta) < 0.35 else preview_camera + camera_delta * STEP * 3.5
 		integrate(probe, entities, time, STEP, exclusions)
 		result.points.append(probe.position)
 		result.impact = check_impact(probe, entities, time, exclusions)
 		if result.impact != null:
 			if result.impact.target or phases == 0:
+				result.impact_center = result.impact.position_at(time)
+				result.perfect = result.impact.target and _is_perfect(probe.velocity)
 				break
 			phases -= 1
 			exclusions.append(result.impact)
@@ -270,9 +299,13 @@ func _trace(probe: Body, result: Prediction) -> void:
 		if mine != null:
 			if phases == 0:
 				result.impact = mine
+				result.impact_center = mine.position_at(time)
 				break
 			phases -= 1
 			exclusions.append(mine)
+		elif _outside(probe.position, preview_camera):
+			result.escaped = true
+			break
 
 
 static func launch_velocity(angle: float, charge: float, boosted := false) -> Vector2:

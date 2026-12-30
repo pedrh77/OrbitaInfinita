@@ -23,6 +23,7 @@ func _run() -> void:
 		_check_legacy(sample)
 	_check_clock()
 	_check_sectors()
+	_check_exploration_routes()
 	_check_stream()
 	_check_save()
 	_check_loss_reasons()
@@ -121,6 +122,34 @@ func _check_sectors() -> void:
 			stable = stable and sector[index].position_at(0.0).is_equal_approx(repeat[index].position_at(10.0))
 	_check(stable, "Mil setores repetíveis por seed e ID, mesmo com outro instante de ativação")
 	_check(bounded, "Quantidade limitada de entidades por setor")
+
+
+func _check_exploration_routes() -> void:
+	var reachable := true
+	var events := {}
+	for seed_value in [100001, 123456, 950817]:
+		for level in range(1, 25):
+			for x in [37.0, 136.0, 220.0, 304.0, 403.0]:
+				var origin := Model.Entity.new(Vector2(x, 475.0), 39.0)
+				var model := Model.new()
+				model.reset(origin)
+				model.entities = Generator.generate(seed_value, level, origin, 0.0)
+				for entity in model.entities:
+					if not entity.discovery.is_empty():
+						events[entity.discovery] = true
+					if not entity.target:
+						continue
+					var result := Model.Prediction.new()
+					var direction := model.ship.position.angle_to_point(entity.center)
+					for offset in [0.0, -0.04, 0.04, -0.08, 0.08, -0.13, 0.13]:
+						model.predict(direction + offset, 0.4, result)
+						if result.impact == entity:
+							break
+					if result.impact != entity:
+						print("ROUTE ", seed_value, " ", level, " ", x, " ", entity.route)
+						reachable = false
+	_check(reachable, "As três rotas têm um lançamento válido nas 360 configurações testadas")
+	_check(events.has("crystals") and events.has("meteors"), "A geração inclui campo de cristais e chuva de meteoros")
 
 
 func _check_stream() -> void:
@@ -231,6 +260,9 @@ func _check_scene() -> void:
 	var direction: Vector2 = target.center - view.model.ship.position
 	var point := Vector2(220, 460)
 	view._press(0, point)
+	view._release(0)
+	_check(view.model.mode == Mode.ORBIT, "Toque curto não lança a nave")
+	view._press(0, point)
 	view._drag(0, point + direction.normalized() * 75.0)
 	view._release(1)
 	_check(view.model.mode == Mode.ORBIT and view.active_pointer == 0, "Segundo dedo não lança a nave")
@@ -262,16 +294,43 @@ func _check_scene() -> void:
 	view._confirm_quit()
 	view._quit_run()
 	_check(view.progress.data.coins == 4 and view.progress.data.runs == 1, "Desistência aplica penalidade e registra a viagem")
+	var reopened := Progress.new()
+	reopened.prefix = view.progress.prefix
+	reopened.load_progress()
+	_check(reopened.data.atlas.has("biome-0") and reopened.data.history.size() == 1
+		and reopened.data.history[0].dust == 4 and not reopened.data.history[0].ghost.is_empty(),
+		"Atlas, histórico e trajetória do primeiro pouso persistem")
 	_check(view.details.text.contains("1 perfeitos") and view.details.text.contains("Melhor combo ×1")
 		and view.details.text.contains("5 poeira obtida") and view.details.text.contains("Novo recorde"),
 		"Resumo mostra precisão, combo, poeira bruta e recorde")
 	_check_training(view)
 	_check_recovery(view)
+	_check_upgrade(view)
 	for slot in 2:
 		var path := "%s-%d.json" % [view.progress.prefix, slot]
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
 	view.free()
+
+
+func _check_upgrade(view: Node) -> void:
+	view.progress.data.boosters = 0
+	view._begin(882731)
+	for landing in 5:
+		var target: Model.Entity = view.model.entities[1]
+		var launch: Vector2 = view.model.ship.position
+		view.model.launch(launch.angle_to_point(target.center), 0.4)
+		for frame in 90:
+			view._process(1.0 / 60.0)
+			if view.model.score > landing or view.screen != view.Screen.PLAY:
+				break
+	_check(view.model.score == 5 and view.screen == view.Screen.UPGRADE, "Quinto pouso oferece melhorias em órbita")
+	view.controls[view.UPGRADES[1]].pressed.emit()
+	_check(view.model.expanded_preview and view.screen == view.Screen.PLAY,
+		"Mira avançada ativa a previsão estendida e retoma a viagem")
+	view._begin(882731)
+	_check(not view.model.expanded_preview and view.chosen_upgrades.is_empty(),
+		"Melhorias temporárias são removidas na próxima viagem")
 
 
 func _check_training(view: Node) -> void:
