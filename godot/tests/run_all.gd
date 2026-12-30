@@ -254,7 +254,7 @@ func _check_scene() -> void:
 	mouse = mouse.duplicate()
 	mouse.pressed = false
 	root.push_input(mouse, true)
-	_check(view.screen == view.Screen.PLAY, "O botão Jogar da tela inicial inicia a viagem pelo ponteiro")
+	_check(view.screen == view.Screen.PLAY, "O botão Iniciar viagem da tela inicial inicia a viagem pelo ponteiro")
 	view._begin(12345)
 	var target: Model.Entity = view.model.entities[1]
 	var direction: Vector2 = target.center - view.model.ship.position

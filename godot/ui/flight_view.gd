@@ -306,55 +306,93 @@ func _build_home() -> void:
 	home.custom_minimum_size = SIZE
 	home.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	overlay.add_child(home)
-	var title := _label(55, FONT_COLOR)
+
+	var title := _label(67, FONT_COLOR)
 	title.text = "Órbita\nInfinita"
 	title.add_theme_font_override("font", display_bold)
-	title.add_theme_constant_override("line_spacing", -13)
-	_place(home, title, Rect2(25, 39, 320, 154))
-	var description := _label(15, MUTED)
-	description.text = "Mire. Lance. Pouse no próximo planeta."
-	_place(home, description, Rect2(28, 176, 384, 25))
+	title.add_theme_constant_override("line_spacing", -23)
+	_place(home, title, Rect2(26, 34, 285, 158))
+
 	var settings := _button("Ajustes")
-	settings.custom_minimum_size.y = 38
-	settings.add_theme_font_size_override("font_size", 13)
+	settings.custom_minimum_size.y = 44
+	settings.add_theme_font_size_override("font_size", 14)
 	settings.pressed.connect(_open_sheet.bind("Configurações"))
-	_place(home, settings, Rect2(326, 38, 88, 38))
-	var atlas_button := _button("Atlas e viagens")
-	atlas_button.add_theme_font_size_override("font_size", 13)
-	atlas_button.pressed.connect(_open_sheet.bind("Atlas"))
-	_place(home, atlas_button, Rect2(282, 84, 132, 38))
+	_place(home, settings, Rect2(326, 27, 88, 44))
+
+	var description := _label(15, Color("#c8d3ef"))
+	description.text = "Salte de planeta em planeta."
+	_place(home, description, Rect2(29, 176, 242, 25))
+
 	var stats := Panel.new()
 	stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stats.add_theme_stylebox_override("panel", _surface(Color("#111b30"), HAIRLINE, 17))
-	_place(home, stats, Rect2(26, 461, 388, 77))
-	home_best = _stat(stats, "RECORDE", 17)
-	home_dust = _stat(stats, "POEIRA ESTELAR", 210)
+	stats.add_theme_stylebox_override("panel", _surface(Color("#101b2f"), Color("#34445f"), 15))
+	_place(home, stats, Rect2(26, 434, 388, 61))
+	home_best = _stat(stats, "Recorde de pousos", 16, MINT)
+	home_dust = _stat(stats, "Poeira estelar", 211, Color("#ffe0a0"))
 	var rule := ColorRect.new()
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rule.color = HAIRLINE
-	_place(stats, rule, Rect2(195, 15, 1, 46))
-	play_button = _button("Jogar")
+	_place(stats, rule, Rect2(195, 12, 1, 37))
+
+	play_button = _button("Iniciar viagem")
 	_primary(play_button)
-	play_button.add_theme_font_size_override("font_size", 22)
+	play_button.add_theme_font_size_override("font_size", 23)
 	play_button.pressed.connect(_primary_action)
-	_place(home, play_button, Rect2(26, 555, 388, 62))
-	var shortcuts := [["Treinar", _begin_training], ["Hangar", _open_sheet.bind("Hangar")],
-		["Missões", _open_sheet.bind("Missões")]]
+	_place(home, play_button, Rect2(26, 509, 388, 62))
+
+	var shortcuts := [
+		["Treinar", "training", _begin_training],
+		["Atlas e viagens", "atlas", _open_sheet.bind("Atlas")],
+		["Hangar", "hangar", _open_sheet.bind("Hangar")],
+		["Missões", "missions", _open_sheet.bind("Missões")],
+	]
 	for index in shortcuts.size():
 		var item: Array = shortcuts[index]
 		var button := _button(item[0])
-		button.pressed.connect(item[1])
-		_place(home, button, Rect2(26 + 132 * index, 630, 124, 49))
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.add_theme_font_size_override("font_size", 15)
+		for state in ["normal", "hover", "pressed", "focus"]:
+			var style: StyleBox = button.get_theme_stylebox(state)
+			style.content_margin_left = 46
+		button.pressed.connect(item[2])
+		var row := floori(index / 2.0)
+		_place(home, button, Rect2(26 + 198 * (index % 2), 585 + 56 * row, 190, 47))
+		var icon := Control.new()
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.draw.connect(_draw_home_icon.bind(icon, item[1]))
+		_place(button, icon, Rect2(13, 11, 24, 24))
 
 
-func _stat(card: Control, title: String, x: float) -> Label:
-	var caption := _label(12, MUTED)
+func _stat(card: Control, title: String, x: float, tint: Color) -> Label:
+	var caption := _label(13, MUTED)
 	caption.text = title
-	_place(card, caption, Rect2(x, 9, 155, 20))
-	var value := _label(26, FONT_COLOR)
+	_place(card, caption, Rect2(x, 7, 168, 19))
+	var value := _label(23, tint)
 	value.add_theme_font_override("font", display_bold)
-	_place(card, value, Rect2(x, 28, 157, 39))
+	_place(card, value, Rect2(x, 23, 165, 33))
 	return value
+
+
+func _draw_home_icon(icon: Control, kind: String) -> void:
+	var center := Vector2(12, 12)
+	var tint := Color("#aacfef")
+	match kind:
+		"training":
+			icon.draw_circle(center, 8, tint, false, 1.5, true)
+			icon.draw_circle(center, 2, MINT, true, -1, true)
+			icon.draw_line(Vector2(12, 1), Vector2(12, 6), tint, 1.5, true)
+			icon.draw_line(Vector2(18, 12), Vector2(23, 12), tint, 1.5, true)
+		"atlas":
+			icon.draw_circle(center, 8, tint, false, 1.5, true)
+			icon.draw_arc(center, 10, 0.12, 2.61, 16, MINT, 1.5, true)
+			icon.draw_circle(Vector2(20, 4), 2.4, MINT, true, -1, true)
+		"hangar":
+			icon.draw_polyline(PackedVector2Array([Vector2(12, 3), Vector2(21, 19), Vector2(12, 16),
+				Vector2(3, 19), Vector2(12, 3)]), tint, 1.5, true)
+			icon.draw_line(Vector2(12, 18), Vector2(12, 22), MINT, 1.5, true)
+		"missions":
+			icon.draw_rect(Rect2(5, 4, 14, 17), tint, false, 1.5)
+			icon.draw_polyline(PackedVector2Array([Vector2(8, 12), Vector2(11, 15), Vector2(16, 9)]), MINT, 1.6, true)
 
 
 func _place(parent: Control, control: Control, bounds: Rect2) -> void:
@@ -1671,28 +1709,36 @@ func _draw_sky(camera: float) -> void:
 
 
 func _draw_home_system() -> void:
-	var center := Vector2(263, 324)
+	var center := Vector2(281, 280)
+	_draw_glow(center, 194, Color("#5674dd75"))
+	_draw_glow(Vector2(400, 297), 157, Color("#267da44c"))
 	var orbit := PackedVector2Array()
 	var foreground := PackedVector2Array()
+	var outer := PackedVector2Array()
 	for index in range(97):
-		var angle := TAU * index / 96.0
-		var position := center + (Vector2(cos(angle), sin(angle)) * Vector2(147, 47)).rotated(-0.32)
-		orbit.append(position)
+		var phase := TAU * index / 96.0
+		var radial := Vector2(cos(phase), sin(phase))
+		var point := center + (radial * Vector2(156, 54)).rotated(-0.38)
+		orbit.append(point)
+		outer.append(center + (radial * Vector2(191, 74)).rotated(-0.38))
 		if index <= 48:
-			foreground.append(position)
-	draw_polyline(orbit, Color("#414b82"), 1.3, true)
-	_draw_planet(Vector2(106, 273), 23.0, Color("#43b9e3"), true, 3)
-	_draw_planet(Vector2(363, 230), 16.0, Color("#ffb36b"), false, 2)
-	_draw_planet(center, 73.0, Color("#7864e8"), false, 1)
-	draw_polyline(foreground, Color("#9b8de1"), 1.6, true)
+			foreground.append(point)
+	draw_polyline(outer, Color("#56618e63"), 1.0, true)
+	draw_polyline(orbit, Color("#8c9dda83"), 1.3, true)
+	_draw_planet(Vector2(89, 290), 25, Color("#48bace"), true, 0)
+	_draw_planet(Vector2(385, 176), 15, Color("#ffaa71"), false, 2)
+	_draw_planet(center, 93, Color("#747ae3"), false, 1)
+	draw_polyline(foreground, Color("#b1bbefb3"), 1.6, true)
+	var start := Vector2(86, 387)
+	var ship_at := Vector2(166, 342)
 	var curve := Curve2D.new()
-	curve.add_point(Vector2(83, 412), Vector2.ZERO, Vector2(48, 5))
-	curve.add_point(Vector2(180, 359), Vector2(-32, 47), Vector2.ZERO)
-	for step in 13:
-		var ratio := float(step) / 12.0
-		_draw_sprite(curve.sample(0, ratio), 1.0 + ratio, PARTICLE_CELL, Color(MINT, lerpf(0.13, 0.82, ratio)))
-	_draw_ship(Vector2(180, 359), -0.99)
-	_draw_sprite(Vector2(341, 376), 4.0, CRYSTAL_CELL, Color("#ffd880"))
+	curve.add_point(start, Vector2.ZERO, Vector2(32, 2))
+	curve.add_point(ship_at, Vector2(-26, 34), Vector2.ZERO)
+	for step in 15:
+		var ratio := float(step) / 14.0
+		_draw_sprite(curve.sample(0, ratio), 0.7 + ratio * 1.6, PARTICLE_CELL, Color(MINT, lerpf(0.12, 0.85, ratio)))
+	_draw_ship(ship_at, -0.92)
+	_draw_sprite(Vector2(375, 363), 4, CRYSTAL_CELL, Color("#ffe19d"))
 
 
 func _draw_glow(at: Vector2, radius: float, tint: Color) -> void:
@@ -1710,7 +1756,7 @@ func _draw_planet(at: Vector2, radius: float, tint: Color, target: bool, terrain
 			draw_circle(at + Vector2(.38,.28) * radius, radius * .19, Color("#98e8c579"), true, -1, true)
 		1:
 			for latitude in [-0.61, -0.32, 0.02, 0.36, 0.60]:
-				var width := sqrt(1.0 - latitude * latitude) * 0.87
+				var width := sqrt(1.0 - latitude * latitude) * 0.76
 				var band := _shape(at, radius, [Vector2(-width, latitude - .08), Vector2(-width * .2, latitude + .03),
 					Vector2(width * .42, latitude + .06), Vector2(width, latitude - .03)])
 				draw_polyline(band, Color(tint.lightened(.44), .55), maxf(2, radius * .09), true)
