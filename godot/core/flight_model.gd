@@ -1,0 +1,235 @@
+extends RefCounted
+
+const STEP := 1.0 / 120.0
+const AIM_TIME_SCALE := 0.18
+const PREVIEW_STEPS := 184
+const MAX_FRAME_TIME := 0.25
+const FIELD_SIZE := Vector2(440, 720)
+
+enum Kind { PLANET, BLACK_HOLE, PULSAR, ASTEROID, MINE, NEBULA, WIND, RIFT, BOOST }
+enum Mode { ORBIT, FLIGHT, LOST }
+
+
+class Body:
+	var position: Vector2
+	var velocity: Vector2
+
+	func _init(at: Vector2, speed := Vector2.ZERO) -> void:
+		position = at
+		velocity = speed
+
+
+class Entity:
+	var center: Vector2
+	var radius: float
+	var kind: Kind
+	var target := false
+	var orbit_radius := 0.0
+	var orbit_angle := 0.0
+	var orbit_speed := 0.0
+	var gravity := 0.0
+	var direction := 1.0
+	var tint := Color("#8071fa")
+	var used := false
+
+	func _init(at: Vector2, size: float, type := Kind.PLANET) -> void:
+		center = at
+		radius = size
+		kind = type
+
+	func position_at(seconds: float) -> Vector2:
+		if orbit_radius == 0.0:
+			return center
+		return center + Vector2.from_angle(orbit_angle + orbit_speed * seconds) * orbit_radius
+
+
+class Prediction:
+	var points := PackedVector2Array()
+	var impact: Entity
+
+
+var ship := Body.new(Vector2.ZERO)
+var previous_ship := Vector2.ZERO
+var entities: Array[Entity] = []
+var current: Entity
+var mode := Mode.ORBIT
+var score := 0
+var streak := 0
+var landing_reward := 0
+var elapsed := 0.0
+var world_time := 0.0
+var previous_world_time := 0.0
+var camera_y := 0.0
+var previous_camera_y := 0.0
+var camera_target := 0.0
+var accumulator := 0.0
+
+
+func reset(start: Entity) -> void:
+	entities.assign([start])
+	current = start
+	mode = Mode.ORBIT
+	score = 0
+	streak = 0
+	landing_reward = 0
+	elapsed = 0.0
+	world_time = 0.0
+	previous_world_time = 0.0
+	camera_y = 0.0
+	previous_camera_y = 0.0
+	camera_target = 0.0
+	accumulator = 0.0
+	_park_at_current()
+
+
+func launch(angle: float, charge: float) -> void:
+	if mode == Mode.ORBIT:
+		mode = Mode.FLIGHT
+		ship.velocity = launch_velocity(angle, charge)
+
+
+func advance_frame(delta: float, aiming: bool, on_step: Callable = Callable()) -> bool:
+	if delta > MAX_FRAME_TIME:
+		reset_interpolation()
+		return false
+	accumulator += delta
+	while accumulator + 1e-10 >= STEP:
+		accumulator = maxf(0.0, accumulator - STEP)
+		step(aiming)
+		if on_step.is_valid():
+			on_step.call()
+		if mode == Mode.LOST:
+			reset_interpolation()
+			break
+	return true
+
+
+func reset_interpolation() -> void:
+	accumulator = 0.0
+	previous_ship = ship.position
+	previous_camera_y = camera_y
+	previous_world_time = world_time
+
+
+func step(aiming: bool) -> void:
+	previous_ship = ship.position
+	previous_camera_y = camera_y
+	previous_world_time = world_time
+	elapsed += STEP
+	world_time += STEP * AIM_TIME_SCALE if aiming and mode == Mode.ORBIT else STEP
+	var camera_delta := camera_target - camera_y
+	camera_y += camera_delta * minf(1.0, STEP * 3.5)
+	if absf(camera_delta) < 0.35:
+		camera_y = camera_target
+	if mode != Mode.FLIGHT:
+		return
+	integrate(ship, entities, world_time, STEP)
+	var impact := check_impact(ship, entities, world_time)
+	if impact != null:
+		if impact.target:
+			_land(impact)
+		else:
+			mode = Mode.LOST
+		return
+	for entity in entities:
+		if entity.kind == Kind.BOOST and not entity.used and touches(ship.position, entity, world_time, 8.0):
+			entity.used = true
+			ship.velocity *= 1.18
+	var screen_y := ship.position.y - camera_y
+	if screen_y > FIELD_SIZE.y + 90 or screen_y < -160 or ship.position.x < -120 or ship.position.x > FIELD_SIZE.x + 120:
+		mode = Mode.LOST
+
+
+func _land(planet: Entity) -> void:
+	streak = streak + 1 if ship.velocity.length() < 480.0 else 0
+	landing_reward = 3 + mini(12, streak * 2)
+	score += 1
+	planet.center = planet.position_at(world_time)
+	planet.orbit_radius = 0.0
+	planet.target = false
+	current = planet
+	mode = Mode.ORBIT
+	camera_target = current.center.y - FIELD_SIZE.y * 0.66
+	_park_at_current()
+
+
+func _park_at_current() -> void:
+	ship.position = current.center - Vector2(0.0, current.radius + 19.0)
+	previous_ship = ship.position
+	ship.velocity = Vector2.ZERO
+
+
+func predict(angle: float, charge: float, result: Prediction) -> void:
+	var probe := Body.new(ship.position, launch_velocity(angle, charge))
+	var boosts: Array[Entity] = []
+	result.impact = null
+	result.points.clear()
+	for index in PREVIEW_STEPS:
+		var time := world_time + (index + 1) * STEP
+		integrate(probe, entities, time, STEP)
+		result.points.append(probe.position)
+		result.impact = check_impact(probe, entities, time)
+		if result.impact != null:
+			break
+		for entity in entities:
+			if entity.kind == Kind.BOOST and not entity.used and not boosts.has(entity) and touches(probe.position, entity, time, 8.0):
+				boosts.append(entity)
+				probe.velocity *= 1.18
+
+
+static func launch_velocity(angle: float, charge: float) -> Vector2:
+	return Vector2.from_angle(angle) * (255.0 + charge * 290.0)
+
+
+static func integrate(body: Body, world: Array[Entity], time: float, delta: float) -> void:
+	var acceleration := Vector2.ZERO
+	for entity in world:
+		if entity.kind != Kind.PLANET and entity.kind != Kind.PULSAR:
+			continue
+		var hazard := entity.kind == Kind.PULSAR
+		var influence := 210.0 + entity.radius * 6.0 if hazard else 190.0 + entity.radius * 3.4
+		var offset := entity.position_at(time) - body.position
+		var distance := maxf(1.0, offset.length())
+		if distance >= influence:
+			continue
+		var proximity := 1.0 - distance / influence
+		var smooth_influence := proximity * proximity * (3.0 - 2.0 * proximity)
+		var mass := absf(entity.gravity) if hazard else 850000.0 * (0.72 + entity.radius / 52.0)
+		var strength := minf(135.0 if hazard else 190.0, mass / (distance * distance + 1200.0) * smooth_influence)
+		acceleration += offset / distance * strength * (-1.0 if hazard and entity.gravity < 0.0 else 1.0)
+	body.velocity += acceleration * delta
+	for entity in world:
+		if entity.kind != Kind.NEBULA and entity.kind != Kind.WIND and entity.kind != Kind.RIFT:
+			continue
+		var offset := body.position - entity.center
+		var distance := offset.length()
+		if distance >= entity.radius:
+			continue
+		if entity.kind == Kind.NEBULA:
+			body.velocity *= exp(-0.65 * delta)
+		elif distance >= 1.0:
+			var influence := (1.0 - distance / entity.radius) * delta * entity.direction
+			if entity.kind == Kind.RIFT:
+				body.velocity += Vector2(-offset.y, offset.x) / distance * 165.0 * influence
+			else:
+				body.velocity.x += 115.0 * influence
+	body.position += body.velocity * delta
+
+
+static func touches(position: Vector2, entity: Entity, time: float, padding: float) -> bool:
+	var range_squared := (entity.radius + padding) * (entity.radius + padding)
+	return position.distance_squared_to(entity.position_at(time)) < range_squared
+
+
+static func check_impact(body: Body, world: Array[Entity], time: float) -> Entity:
+	for entity in world:
+		if entity.kind <= Kind.PULSAR and touches(body.position, entity, time, 8.0):
+			return entity
+	for index in range(world.size() - 1, -1, -1):
+		var entity := world[index]
+		if entity.kind == Kind.ASTEROID and touches(body.position, entity, time, 7.0):
+			return entity
+	for entity in world:
+		if entity.kind == Kind.MINE and touches(body.position, entity, time, 8.0):
+			return entity
+	return null
